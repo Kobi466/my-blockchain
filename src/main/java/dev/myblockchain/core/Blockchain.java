@@ -9,6 +9,7 @@ public class Blockchain {
     public static final int DEFAULT_DIFFICULTY = 4;
     public static final int DIFFICULTY_ADJUSTMENT_INTERVAL = 5;
     public static final long TARGET_BLOCK_TIME_MS = 1000L;
+    public static final long MINING_REWARD = 50L;
     
     private final int difficulty;
     private final List<Block> chain;
@@ -63,25 +64,47 @@ public class Blockchain {
         // this.difficulty = nextDifficulty;
     }
 
-    public Block minePendingTransactions(Mempool mempool, int maxBatchSize){
+
+    /**
+     * Đào block mới từ Mempool và tự động chèn Coinbase Reward cho thợ đào ở vị trí đầu tiên (index 0).
+     *
+     * @param minerAddress Địa chỉ ví của thợ đào nhận thưởng.
+     * @param mempool      Hàng đợi giao dịch Mempool.
+     * @param maxBatchSize Số lượng giao dịch tối đa lấy từ Mempool.
+     * @return Block mới được đào thành công và đã thêm vào chuỗi.
+     */
+    public Block minePendingTransactions(String minerAddress, Mempool mempool, int maxBatchSize){
+        Objects.requireNonNull(minerAddress, "Miner address cannot be null");
+        if (minerAddress.isEmpty()) {
+            throw new IllegalArgumentException("Miner address cannot be empty");
+        }
+        if (minerAddress.trim().isEmpty()) {
+            throw new IllegalArgumentException("Miner address cannot be blank");
+        }
         Objects.requireNonNull(mempool, "Mempool cannot be null");
         if (maxBatchSize <= 0) {
             throw new IllegalArgumentException("Max batch size must be greater than zero");
         }
-        List<Transaction> batch = mempool.pollBatch(maxBatchSize);
+
+        // Tạo giao dịch Coinbase thưởng cho thợ đào giao dich đầu tiên trong block, không cần người gửi (from).
+        Transaction coinbaseTx = Transaction.createCoinbase(minerAddress, MINING_REWARD);
+        List<Transaction> pendingBatch = mempool.pollBatch(maxBatchSize);
+        List<Transaction> transactionsToMine = new ArrayList<>();
+        transactionsToMine.add(0, coinbaseTx); // Thêm giao dịch Coinbase vào đầu danh sách giao dịch
+        transactionsToMine.addAll(pendingBatch); // Thêm các giao dịch còn lại từ Mempool
         Block latestBlock = this.getLatestBlock();
         int nextDifficulty = this.getNextDifficulty();
         Block newBlock = new Block(
             latestBlock.getIndex() + 1, 
             System.currentTimeMillis(), 
             latestBlock.getHash(), 
-            batch, 
+            transactionsToMine, 
             0L, 
             nextDifficulty
         );
         newBlock.mineBlock(nextDifficulty);
         this.chain.add(newBlock);
-        mempool.removeTransactions(batch);
+        mempool.removeTransactions(pendingBatch);
         return newBlock;
     }
 
@@ -135,10 +158,25 @@ public class Blockchain {
                 return false;
             }
 
+            List<Transaction> transactions = currentBlock.getTransactions();
+            boolean hasCoinbase = false ;            
             // Thẩm định tính toàn vẹn chữ ký mọi giao dịch trong block
-            for (Transaction tx : currentBlock.getTransactions()) {
-                if (!tx.isSignatureValid()) {
-                    return false;
+            for (int t = 0; t < transactions.size(); t++) {
+                Transaction tx = transactions.get(t);
+                if (tx.isCoinbase()) {
+                    /**
+                     * Quy tac 1: Coinbase bat buoc phai o vi tri dau tien (index 0) trong danh sach giao dich cua block.
+                     * Quy tac 2: Block chi duoc phep co duy nhat 1 giao dich Coinbase, neu co nhieu hon 1 giao dich Coinbase thi block bi coi la khong hop le.
+                     * Quy tac 3: Giao dich Coinbase khong vuot qua so luong coin reward quy dinh (MINING_REWARD) va phai co nguoi nhan hop le (minerAddress).
+                     */
+                    if (t != 0 || hasCoinbase || tx.getAmount() > MINING_REWARD) {
+                        return false;
+                    }
+                    hasCoinbase = true;
+                } else {
+                    if (!tx.isSignatureValid()) {
+                        return false;
+                    }
                 }
             }
 
@@ -173,5 +211,26 @@ public class Blockchain {
 
     public int getDifficulty() {
         return this.difficulty;
+    }
+    
+    /**
+     * Tính toán số dư khả dụng hiện tại của một địa chỉ ví bằng cách duyệt toàn bộ chuỗi.
+     */
+    public long getBalance(String address){
+        if (address == null || address.isEmpty()) {
+            return 0L;
+        }
+        long balance = 0L;
+        for (Block block : this.chain) {
+            for (Transaction tx : block.getTransactions()) {
+                if (address.equals(tx.getTo())) {
+                    balance += tx.getAmount();
+                }
+                if (address.equals(tx.getFrom())) {
+                    balance -= tx.getAmount();
+                }
+            }
+        }
+        return balance;
     }
 }

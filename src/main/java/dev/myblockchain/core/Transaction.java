@@ -96,6 +96,10 @@ public class Transaction {
         );
     }
 
+    public boolean isCoinbase() {
+        return COINBASE_SENDER.equals(this.from) && "COINBASE_TX".equals(this.signature);
+    }
+
     public String getFrom() {
         return from;
     }

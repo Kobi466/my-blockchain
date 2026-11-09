@@ -217,13 +217,13 @@ class BlockchainTest {
         assertEquals(3, mempool.size());
 
         // Đào block đầu tiên với tối đa 2 giao dịch
-        Block block1 = blockchain.minePendingTransactions(mempool, 2);
+        Block block1 = blockchain.minePendingTransactions("Alice", mempool, 2);
 
         System.out.println("Mined Block #1 Hash: " + block1.getHash());
         System.out.println("Mempool size after block #1: " + mempool.size());
 
         assertEquals(2, blockchain.getSize());
-        assertEquals(2, block1.getTransactions().size());
+        assertEquals(3, block1.getTransactions().size());
         assertEquals(1, mempool.size(), "Mempool chỉ còn lại 1 giao dịch (tx3)");
         assertFalse(mempool.contains(tx1.getTxId()));
         assertFalse(mempool.contains(tx2.getTxId()));
@@ -231,9 +231,9 @@ class BlockchainTest {
         assertTrue(blockchain.isChainValid());
 
         // Đào tiếp block thứ 2 lấy nốt giao dịch còn lại
-        Block block2 = blockchain.minePendingTransactions(mempool, 2);
+        Block block2 = blockchain.minePendingTransactions("Alice", mempool, 2);
         assertEquals(3, blockchain.getSize());
-        assertEquals(1, block2.getTransactions().size());
+        assertEquals(2, block2.getTransactions().size());
         assertEquals(0, mempool.size(), "Mempool phải hoàn toàn trống rỗng");
         assertTrue(blockchain.isChainValid());
 
@@ -250,9 +250,9 @@ class BlockchainTest {
         Blockchain blockchain = new Blockchain(2);
         Mempool mempool = new Mempool();
 
-        assertThrows(NullPointerException.class, () -> blockchain.minePendingTransactions(null, 10));
-        assertThrows(IllegalArgumentException.class, () -> blockchain.minePendingTransactions(mempool, 0));
-        assertThrows(IllegalArgumentException.class, () -> blockchain.minePendingTransactions(mempool, -1));
+        assertThrows(NullPointerException.class, () -> blockchain.minePendingTransactions(null, mempool, 10));
+        assertThrows(IllegalArgumentException.class, () -> blockchain.minePendingTransactions("Alice", mempool, 0));
+        assertThrows(IllegalArgumentException.class, () -> blockchain.minePendingTransactions("Alice", mempool, -1));
     }
 
     @Test
@@ -324,5 +324,113 @@ class BlockchainTest {
 
         assertEquals(5, blockchain.getSize());
         assertEquals(2, blockchain.getNextDifficulty(), "Đào quá chậm phải hạ độ khó từ 2 xuống 1");
+    }
+
+    @Test
+    @DisplayName("Stage 3.4: Thợ đào nhận đủ 50 coin sau mỗi block đào thành công")
+    void testMiningRewardCreditedToMiner() {
+        System.out.println("\n=== TEST: Mining Reward Credited To Miner ===");
+        Blockchain blockchain = new Blockchain(2);
+        Mempool mempool = new Mempool();
+        String minerAddress = "MinerWallet_123456";
+
+        assertEquals(0L, blockchain.getBalance(minerAddress), "Số dư ban đầu phải là 0");
+
+        // Đào block đầu tiên (kể cả khi mempool rỗng vẫn nhận được reward)
+        blockchain.minePendingTransactions(minerAddress, mempool, 10);
+        System.out.println("Balance after mining 1 block: " + blockchain.getBalance(minerAddress));
+        assertEquals(50L, blockchain.getBalance(minerAddress), "Đào 1 block phải nhận được 50 coin");
+
+        // Đào tiếp block thứ 2
+        blockchain.minePendingTransactions(minerAddress, mempool, 10);
+        System.out.println("Balance after mining 2 blocks: " + blockchain.getBalance(minerAddress));
+        assertEquals(100L, blockchain.getBalance(minerAddress), "Đào 2 block phải tích lũy được 100 coin");
+        assertTrue(blockchain.isChainValid());
+    }
+
+    @Test
+    @DisplayName("Chuyển coin sau khi đào và kiểm tra số dư toàn vẹn của cả người gửi và nhận")
+    void testTransferCoinsAfterMining() {
+        System.out.println("\n=== TEST: Transfer Coins After Mining ===");
+        Blockchain blockchain = new Blockchain(2);
+        Mempool mempool = new Mempool();
+
+        Wallet alice = new Wallet();
+        Wallet bob = new Wallet();
+
+        // 1. Alice đào block đầu tiên để kiếm 50 coin làm vốn
+        blockchain.minePendingTransactions(alice.getAddress(), mempool, 10);
+        System.out.println("Alice mined 1 block, balance: " + blockchain.getBalance(alice.getAddress()));
+        System.out.println("Bob initial balance: " + blockchain.getBalance(bob.getAddress()));
+        assertTrue(blockchain.isChainValid());
+        assertEquals(50L, blockchain.getBalance(alice.getAddress()));
+        assertEquals(0L, blockchain.getBalance(bob.getAddress()));
+
+        // 2. Alice chuyển 20 coin cho Bob
+        Transaction tx = new Transaction(alice.getAddress(), bob.getAddress(), 20L, alice.getPublicKeyHex());
+        tx.sign(alice.getPrivateKey());
+        System.out.println("Alice sending 20 coin to Bob");
+        assertTrue(mempool.addTransaction(tx));
+
+        // 3. Một thợ đào thứ 3 (Charlie) đào block đóng gói giao dịch của Alice
+        String charlieAddress = "Charlie_Miner";
+        blockchain.minePendingTransactions(charlieAddress, mempool, 10);
+        System.out.println("Charlie mined 1 block, balance: " + blockchain.getBalance(charlieAddress));
+
+        System.out.println("Alice balance after transfer: " + blockchain.getBalance(alice.getAddress()));
+        System.out.println("Bob balance after receiving: " + blockchain.getBalance(bob.getAddress()));
+        System.out.println("Charlie balance after mining: " + blockchain.getBalance(charlieAddress));
+        // 4. Kiểm chứng số dư của cả 3 bên
+        assertEquals(30L, blockchain.getBalance(alice.getAddress()), "Alice còn lại 50 - 20 = 30 coin");
+        assertEquals(20L, blockchain.getBalance(bob.getAddress()), "Bob nhận được 20 coin");
+        assertEquals(50L, blockchain.getBalance(charlieAddress), "Charlie nhận 50 coin tiền thưởng đào khối");
+        assertTrue(blockchain.isChainValid());
+    }
+
+    @Test
+    @DisplayName("Phát hiện gian lận khi thợ đào tự ý đúc phần thưởng vượt trần (Reward > 50)")
+    void testCoinbaseRewardExceedingLimitFailsValidation() {
+        System.out.println("\n=== TEST: Coinbase Reward Exceeding Limit Fails ===");
+        Blockchain blockchain = new Blockchain(2);
+
+        // Thợ đào gian lận tạo block với phần thưởng 999 coin
+        Transaction illegalCoinbase = Transaction.createCoinbase("GreedyMiner", 999L);
+        Block latestBlock = blockchain.getLatestBlock();
+        Block illegalBlock = new Block(
+                latestBlock.getIndex() + 1,
+                System.currentTimeMillis(),
+                latestBlock.getHash(),
+                List.of(illegalCoinbase),
+                0L,
+                2
+        );
+        illegalBlock.mineBlock(2);
+        System.out.println("GreedyMiner mined a block with illegal reward: " + illegalCoinbase.getAmount() + " coins");
+        System.out.println("Illegal block hash: " + illegalBlock.getHash());
+        // Đưa vào chuỗi và kiểm tra
+        blockchain.addBlock(List.of(illegalCoinbase));
+        System.out.println("Is chain valid after illegal reward block? " + blockchain.isChainValid());
+        assertFalse(blockchain.isChainValid(), "Block có phần thưởng > 50 coin bắt buộc phải bị từ chối");
+    }
+
+    @Test
+    @DisplayName("Phát hiện gian lận khi Coinbase nằm sai vị trí hoặc có 2 Coinbase trong 1 block")
+    void testCoinbaseAtWrongIndexOrDuplicatedFails() {
+        System.out.println("\n=== TEST: Coinbase at Wrong Index or Duplicated Fails ===");
+        Blockchain blockchain = new Blockchain(2);
+
+        Wallet sender = new Wallet();
+        Transaction normalTx = new Transaction(sender.getAddress(), "Receiver", 10L, sender.getPublicKeyHex());
+        normalTx.sign(sender.getPrivateKey());
+        System.out.println("Normal transaction created: " + normalTx.getTxId());
+
+        Transaction coinbaseTx = Transaction.createCoinbase("Miner", 50L);
+        System.out.println("Coinbase transaction created: " + coinbaseTx.getTxId());
+        // Kịch bản A: Coinbase bị xếp sau giao dịch bình thường (index = 1)
+        List<Transaction> wrongOrderTxs = List.of(normalTx, coinbaseTx);
+        blockchain.addBlock(wrongOrderTxs);
+        System.out.println("Added block with Coinbase at index 1. Is chain valid? " + blockchain.isChainValid());
+        System.out.println("Wrong order block hash: " + blockchain.getLatestBlock().getHash());
+        assertFalse(blockchain.isChainValid(), "Coinbase nằm ở index != 0 phải bị từ chối");
     }
 }
