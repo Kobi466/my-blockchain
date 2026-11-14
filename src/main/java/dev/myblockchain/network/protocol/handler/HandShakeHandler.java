@@ -1,4 +1,4 @@
-package dev.myblockchain.network.protocol;
+package dev.myblockchain.network.protocol.handler;
 
 import java.io.IOException;
 import java.util.Objects;
@@ -9,9 +9,11 @@ import dev.myblockchain.network.connection.PeerConnection;
 import dev.myblockchain.network.message.Message;
 import dev.myblockchain.network.message.MessageSerializer;
 import dev.myblockchain.network.message.MessageType;
+import dev.myblockchain.network.message.payload.GetBlocksPayload;
 import dev.myblockchain.network.message.payload.HandshakeAckPayload;
 import dev.myblockchain.network.message.payload.HandshakePayload;
 import dev.myblockchain.network.peer.PeerManager;
+import dev.myblockchain.network.protocol.MessageHandler;
 
 public class HandShakeHandler implements MessageHandler {
     private final String localNodeId;
@@ -56,6 +58,7 @@ public class HandShakeHandler implements MessageHandler {
             peer.setState(ConnectionState.ACTIVE);
             peerManager.registerActivePeer(payload.nodeId(), peer);
             sendAck(peer, message.getRequestId(), HandshakeAckPayload.STATUS_SUCCESS, "Handshake successful");
+            this.requestBlocksIfNeeded(peer, payload.chainHeight());
             System.out.println("Handshake completed with peer: " + payload.nodeId() + " (Height: " + payload.chainHeight() + ")");
         } catch (IOException e) {
             System.err.println("Failed to handle HANDSHAKE: " + e.getMessage());
@@ -77,6 +80,7 @@ public class HandShakeHandler implements MessageHandler {
                 );
                 peer.setRemotePeerInfo(peerInfo);
                 peerManager.registerActivePeer(payloadAck.nodeId(), peer);
+                this.requestBlocksIfNeeded(peer, payloadAck.chainHeight());
                 System.out.println("Received HANDSHAKE_ACK SUCCESS from " + payloadAck.nodeId());
             } else {
                 System.err.println("Handshake rejected by peer: " + payloadAck.message());
@@ -94,8 +98,8 @@ public class HandShakeHandler implements MessageHandler {
                 status,
                 messageText,
                 localNodeId,
-                blockchain.getSize(),
-                blockchain.getLatestBlock().getHash()
+                this.blockchain.getSize(),
+                this.blockchain.getLatestBlock().getHash()
         );
         String payload = MessageSerializer.serializePayload(ackPayload);
         Message ackMessage = new Message(
@@ -104,5 +108,19 @@ public class HandShakeHandler implements MessageHandler {
             payload
         );
         peer.send(ackMessage);
+    }
+
+    private void requestBlocksIfNeeded(PeerConnection peer, int remoteHeight) {
+        if (remoteHeight > blockchain.getSize()) {
+            try {
+                GetBlocksPayload reqPayload = new GetBlocksPayload(blockchain.getSize(), 100);
+                String payloadJson = MessageSerializer.serializePayload(reqPayload);
+                Message reqMsg = new Message(MessageType.GET_BLOCKS, Message.generateRequestId(), payloadJson);
+                peer.send(reqMsg);
+                System.out.println("Node is behind (" + blockchain.getSize() + " < " + remoteHeight + "). Requested blocks from peer: " + peer.getRemoteAddress());
+            } catch (IOException e) {
+                System.err.println("Failed to send GET_BLOCKS: " + e.getMessage());
+            }
+        }
     }
 }

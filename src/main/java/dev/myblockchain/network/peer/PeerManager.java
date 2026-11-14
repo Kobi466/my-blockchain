@@ -20,9 +20,11 @@ import dev.myblockchain.network.message.MessageType;
 import dev.myblockchain.network.message.payload.BlockPayload;
 import dev.myblockchain.network.message.payload.HandshakePayload;
 import dev.myblockchain.network.message.payload.TransactionPayload;
-import dev.myblockchain.network.protocol.HandShakeHandler;
 import dev.myblockchain.network.protocol.MessageDispatcher;
 import dev.myblockchain.network.protocol.handler.BlockHandler;
+import dev.myblockchain.network.protocol.handler.BlocksHandler;
+import dev.myblockchain.network.protocol.handler.GetBlocksHandler;
+import dev.myblockchain.network.protocol.handler.HandShakeHandler;
 import dev.myblockchain.network.protocol.handler.TransactionHandler;
 
 /**
@@ -59,6 +61,13 @@ public class PeerManager implements AutoCloseable {
 
         BlockHandler blockHandler = new BlockHandler(this.blockchain, this.mempool, this);
         this.dispatcher.registerHandler(MessageType.BLOCK, blockHandler);
+
+        GetBlocksHandler getBlocksHandler = new GetBlocksHandler(this.blockchain);
+        this.dispatcher.registerHandler(MessageType.GET_BLOCKS, getBlocksHandler);
+
+        BlocksHandler blocksHandler = new BlocksHandler(this.blockchain, this.mempool);
+        this.dispatcher.registerHandler(MessageType.BLOCKS, blocksHandler);
+
     }
 
     public PeerManager(String nodeId, int requestedPort, Blockchain blockchain) {

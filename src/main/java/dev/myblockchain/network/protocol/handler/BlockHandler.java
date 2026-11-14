@@ -1,6 +1,5 @@
 package dev.myblockchain.network.protocol.handler;
 
-import dev.myblockchain.core.Block;
 import dev.myblockchain.core.Blockchain;
 import dev.myblockchain.core.Mempool;
 import dev.myblockchain.network.connection.PeerConnection;

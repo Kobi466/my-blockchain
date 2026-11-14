@@ -183,10 +183,15 @@ public class Blockchain {
         return true;
     }
 
-
     public boolean isChainValid() {
-        
-        Block genesisBlock = this.chain.get(0);
+        return this.isValidChain(this.chain);
+    }
+
+    public boolean isValidChain(List<Block> chainToCheck) {
+        if (chainToCheck == null || chainToCheck.isEmpty()) {
+            return false;
+        }
+        Block genesisBlock = chainToCheck.get(0);
 
         String target = "0".repeat(genesisBlock.getDifficulty());
         if (genesisBlock.getIndex() != 0 || !"0".equals(genesisBlock.getPreviousHash())) {
@@ -206,9 +211,9 @@ public class Blockchain {
         if (!Objects.equals(genesisMerkleRoot, MerkleTree.calculateMerkleRoot(genesisBlock.getTransactions()))) {
             return false;
         }
-        for (int i = 1; i < this.chain.size(); i++) {
-            Block currentBlock = this.chain.get(i);
-            Block previousBlock = this.chain.get(i - 1);
+        for (int i = 1; i < chainToCheck.size(); i++) {
+            Block currentBlock = chainToCheck.get(i);
+            Block previousBlock = chainToCheck.get(i - 1);
 
             if (currentBlock.getIndex() != previousBlock.getIndex() + 1) {
                 return false;
@@ -262,6 +267,33 @@ public class Blockchain {
         return true;
     }
 
+    /**
+     * Thay thế chuỗi hiện tại bằng chuỗi mới dài hơn và hợp lệ hơn (Nakamoto Consensus / Longest Chain Rule).
+     *
+     * @param newChain Chuỗi khối mới nhận được từ peer.
+     * @return true nếu thay thế thành công, false nếu chuỗi mới ngắn hơn hoặc không hợp lệ.
+     */
+    public synchronized boolean replaceChain(List<Block> newChain) {
+        if (newChain == null || newChain.size() <= this.chain.size()) {
+            return false; // Chỉ thay thế khi chuỗi mới DÀI HƠN chuỗi hiện tại
+        }
+
+        // Genesis block của chuỗi mới phải khớp với Genesis block của mạng này
+        if (!newChain.get(0).getHash().equals(this.chain.get(0).getHash())) {
+            return false;
+        }
+
+        // Toàn bộ chuỗi mới phải hợp lệ
+        if (!isValidChain(newChain)) {
+            return false;
+        }
+
+        this.chain.clear();
+        this.chain.addAll(newChain);
+        return true;
+    }
+
+
     public List<Block> getChain() {
         return Collections.unmodifiableList(chain);
     }
@@ -293,5 +325,13 @@ public class Blockchain {
             }
         }
         return balance;
+    }
+
+    public synchronized List<Block> getBlocksFrom(int fromIndex, int maxCount){
+        if (fromIndex < 0 || fromIndex >= this.chain.size() || maxCount<=0) {
+            return Collections.emptyList();
+        }
+        int toIndex = Math.min(fromIndex + maxCount, this.chain.size());
+        return Collections.unmodifiableList(new ArrayList<>(this.chain.subList(fromIndex, toIndex)));
     }
 }
