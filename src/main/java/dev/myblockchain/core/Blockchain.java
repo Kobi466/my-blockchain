@@ -18,19 +18,23 @@ public class Blockchain {
         this(DEFAULT_DIFFICULTY);
     }
 
-    public Blockchain(int difficulty) {
+     public Blockchain(int difficulty) {
+        this(difficulty, System.currentTimeMillis());
+    }
+
+    public Blockchain(int difficulty, long genesisTimestamp) {
         if (difficulty <= 0) {
             throw new IllegalArgumentException("Difficulty must be strictly positive");
         }
         this.difficulty = difficulty;
         this.chain = new ArrayList<>();
-        var genesisBlock = createGenesisBlock();
+        var genesisBlock = createGenesisBlock(genesisTimestamp);
         genesisBlock.mineBlock(this.difficulty);
         this.chain.add(genesisBlock);
     }
 
-    private Block createGenesisBlock() {
-        return new Block(0, System.currentTimeMillis(), "0", Collections.emptyList(), 0L, this.difficulty);
+    private Block createGenesisBlock(long timestamp) {
+        return new Block(0, timestamp, "0", Collections.emptyList(), 0L, this.difficulty);
     }
 
     public Block getLatestBlock() {
@@ -122,6 +126,63 @@ public class Blockchain {
         newBlock.mineBlock(nextDifficulty);
         this.chain.add(newBlock);
     }
+
+    /**
+     * Thẩm định và tiếp nhận một khối đã được đào từ một node khác trên mạng P2P gửi tới.
+     *
+     * @param block Khối nhận được từ mạng ngang hàng.
+     * @return true nếu khối hợp lệ và đã được nối thành công vào chuỗi, false nếu khối không hợp lệ.
+     */
+    public synchronized boolean addMinedBlock(Block block) {
+        if (block == null) {
+            return false;
+        }
+
+        Block latestBlock = this.getLatestBlock();
+
+        if (block.getIndex() != latestBlock.getIndex() + 1) {
+            return false;
+        }
+
+        if (!block.getPreviousHash().equals(latestBlock.getHash())) {
+            return false;
+        }
+
+        if (!block.getHash().equals(block.calculateHash())) {
+            return false;
+        }
+
+        String expectedTarget = "0".repeat(block.getDifficulty());
+        if (!block.getHash().startsWith(expectedTarget) || block.getDifficulty() <= 0) {
+            return false;
+        }
+
+        String expectedMerkleRoot = MerkleTree.calculateMerkleRoot(block.getTransactions());
+        if (!Objects.equals(block.getMerkleRoot(), expectedMerkleRoot)) {
+            return false;
+        }
+
+        // Kiểm tra quy tắc Coinbase và chữ ký số mọi giao dịch trong block
+        List<Transaction> txs = block.getTransactions();
+        boolean hasCoinbase = false;
+        for (int t = 0; t < txs.size(); t++) {
+            Transaction tx = txs.get(t);
+            if (tx.isCoinbase()) {
+                if (t != 0 || hasCoinbase || tx.getAmount() > MINING_REWARD) {
+                    return false;
+                }
+                hasCoinbase = true;
+            } else {
+                if (!tx.isSignatureValid()) {
+                    return false;
+                }
+            }
+        }
+
+        this.chain.add(block);
+        return true;
+    }
+
 
     public boolean isChainValid() {
         

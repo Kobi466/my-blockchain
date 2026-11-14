@@ -8,15 +8,22 @@ import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import dev.myblockchain.core.Block;
 import dev.myblockchain.core.Blockchain;
+import dev.myblockchain.core.Mempool;
+import dev.myblockchain.core.Transaction;
 import dev.myblockchain.network.connection.ConnectionState;
 import dev.myblockchain.network.connection.PeerConnection;
 import dev.myblockchain.network.message.Message;
 import dev.myblockchain.network.message.MessageSerializer;
 import dev.myblockchain.network.message.MessageType;
+import dev.myblockchain.network.message.payload.BlockPayload;
 import dev.myblockchain.network.message.payload.HandshakePayload;
+import dev.myblockchain.network.message.payload.TransactionPayload;
 import dev.myblockchain.network.protocol.HandShakeHandler;
 import dev.myblockchain.network.protocol.MessageDispatcher;
+import dev.myblockchain.network.protocol.handler.BlockHandler;
+import dev.myblockchain.network.protocol.handler.TransactionHandler;
 
 /**
  * Trình quản lý mạng ngang hàng của một Node:
@@ -27,6 +34,7 @@ public class PeerManager implements AutoCloseable {
     private final String nodeId;
     private final int requestedPort;
     private final Blockchain blockchain;
+    private final Mempool mempool;
     private final MessageDispatcher dispatcher;
 
     private ServerSocket serverSocket;
@@ -35,17 +43,28 @@ public class PeerManager implements AutoCloseable {
     private final AtomicBoolean running = new AtomicBoolean(false);
     private Thread serverThread;
 
-    public PeerManager(String nodeId, int requestedPort, Blockchain blockchain) {
+    public PeerManager(String nodeId, int requestedPort, Blockchain blockchain, Mempool mempool) {
         this.nodeId = Objects.requireNonNull(nodeId, "nodeId cannot be null");
         this.requestedPort = requestedPort;
         this.blockchain = Objects.requireNonNull(blockchain, "blockchain cannot be null");
-
+        this.mempool = Objects.requireNonNull(mempool, "mempool cannot be null");
         this.dispatcher = new MessageDispatcher();
 
         HandShakeHandler handShakeHandler = new HandShakeHandler(nodeId, requestedPort, blockchain, this);
         this.dispatcher.registerHandler(MessageType.HANDSHAKE, handShakeHandler);
         this.dispatcher.registerHandler(MessageType.HANDSHAKE_ACK, handShakeHandler);
+
+        TransactionHandler txHandler = new TransactionHandler(this.mempool, this);
+        this.dispatcher.registerHandler(MessageType.TRANSACTION, txHandler);
+
+        BlockHandler blockHandler = new BlockHandler(this.blockchain, this.mempool, this);
+        this.dispatcher.registerHandler(MessageType.BLOCK, blockHandler);
     }
+
+    public PeerManager(String nodeId, int requestedPort, Blockchain blockchain) {
+        this(nodeId, requestedPort, blockchain, new Mempool());
+    }
+
 
     public synchronized void start() throws IOException{
         if (running.getAndSet(true)){
@@ -95,6 +114,38 @@ public class PeerManager implements AutoCloseable {
         return peerConnection;
     }
 
+    public void broadcastTransaction(Transaction tx){
+        try {
+            String payload = MessageSerializer.serializePayload(TransactionPayload.fromTransaction(tx));
+            Message message = new Message(MessageType.TRANSACTION, payload);
+            this.broadcast(message, null);
+        } catch (IOException e) {
+            System.err.println("Failed to serialize transaction for broadcast: " + e.getMessage());
+        }
+    }
+
+    public void broadcastBlock(Block block) {
+        try {
+            String payload = MessageSerializer.serializePayload(BlockPayload.fromBlock(block));
+            Message msg = new Message(MessageType.BLOCK, payload);
+            this.broadcast(msg, null);
+        } catch (IOException e) {
+            System.err.println("Failed to serialize block for broadcast: " + e.getMessage());
+        }
+    }
+
+    public void broadcast(Message message, PeerConnection excludePeer){
+        for(PeerConnection peer : activePeers.values()){
+            if (peer!=excludePeer && peer.getState() == ConnectionState.ACTIVE) {
+                try {
+                    peer.send(message);
+                } catch (IOException e) {
+                    System.err.println("Failed to broadcast message to " + peer.getRemoteAddress() + ": " + e.getMessage());
+                }
+            }
+        }
+    }
+
     public void registerActivePeer(String peerNodeId, PeerConnection peer) {
         activePeers.put(peerNodeId, peer);
     }
@@ -134,5 +185,13 @@ public class PeerManager implements AutoCloseable {
 
     public MessageDispatcher getDispatcher() {
         return dispatcher;
+    }
+
+    public Mempool getMempool(){
+        return this.mempool;
+    }
+
+    public Blockchain getBlockchain(){
+        return this.blockchain;
     }
 }
