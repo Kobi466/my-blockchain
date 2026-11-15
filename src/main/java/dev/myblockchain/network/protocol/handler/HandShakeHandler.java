@@ -59,6 +59,7 @@ public class HandShakeHandler implements MessageHandler {
             peerManager.registerActivePeer(payload.nodeId(), peer);
             sendAck(peer, message.getRequestId(), HandshakeAckPayload.STATUS_SUCCESS, "Handshake successful");
             this.requestBlocksIfNeeded(peer, payload.chainHeight());
+            this.peerManager.requestPeers(peer);
             System.out.println("Handshake completed with peer: " + payload.nodeId() + " (Height: " + payload.chainHeight() + ")");
         } catch (IOException e) {
             System.err.println("Failed to handle HANDSHAKE: " + e.getMessage());
@@ -81,6 +82,7 @@ public class HandShakeHandler implements MessageHandler {
                 peer.setRemotePeerInfo(peerInfo);
                 peerManager.registerActivePeer(payloadAck.nodeId(), peer);
                 this.requestBlocksIfNeeded(peer, payloadAck.chainHeight());
+                this.peerManager.requestPeers(peer);
                 System.out.println("Received HANDSHAKE_ACK SUCCESS from " + payloadAck.nodeId());
             } else {
                 System.err.println("Handshake rejected by peer: " + payloadAck.message());

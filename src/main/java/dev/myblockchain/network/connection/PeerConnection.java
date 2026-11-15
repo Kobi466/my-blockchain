@@ -22,6 +22,7 @@ public class PeerConnection implements AutoCloseable {
 
     private volatile ConnectionState state;
     private volatile HandshakePayload remotePeerInfo;
+    private volatile long lastSeen = System.currentTimeMillis();
 
     private AtomicBoolean running = new AtomicBoolean(false);
     private Thread listenerThread;
@@ -60,6 +61,7 @@ public class PeerConnection implements AutoCloseable {
                 if (frameData == null) {
                     break; // End of stream reached
                 }
+                this.lastSeen = System.currentTimeMillis();
                 Message message = MessageSerializer.deserialize(frameData);
                 // Dispatch the message to the appropriate handler
                 dispatcher.dispatch(this, message);
@@ -118,5 +120,17 @@ public class PeerConnection implements AutoCloseable {
 
     public void setState(ConnectionState state) {
         this.state = state;
+    }
+
+    public long getLastSeen(){
+        return lastSeen;
+    }
+
+    public void touch(){
+        this.lastSeen = System.currentTimeMillis();
+    }
+
+    public String getHost(){
+        return socket.getInetAddress()!=null ? socket.getInetAddress().getHostAddress() : "127.0.0.1";
     }
 }

@@ -19,12 +19,17 @@ import dev.myblockchain.network.message.MessageSerializer;
 import dev.myblockchain.network.message.MessageType;
 import dev.myblockchain.network.message.payload.BlockPayload;
 import dev.myblockchain.network.message.payload.HandshakePayload;
+import dev.myblockchain.network.message.payload.PingPayload;
 import dev.myblockchain.network.message.payload.TransactionPayload;
 import dev.myblockchain.network.protocol.MessageDispatcher;
 import dev.myblockchain.network.protocol.handler.BlockHandler;
 import dev.myblockchain.network.protocol.handler.BlocksHandler;
 import dev.myblockchain.network.protocol.handler.GetBlocksHandler;
+import dev.myblockchain.network.protocol.handler.GetPeersHandler;
 import dev.myblockchain.network.protocol.handler.HandShakeHandler;
+import dev.myblockchain.network.protocol.handler.PeersHandler;
+import dev.myblockchain.network.protocol.handler.PingHandler;
+import dev.myblockchain.network.protocol.handler.PongHandler;
 import dev.myblockchain.network.protocol.handler.TransactionHandler;
 
 /**
@@ -68,6 +73,17 @@ public class PeerManager implements AutoCloseable {
         BlocksHandler blocksHandler = new BlocksHandler(this.blockchain, this.mempool);
         this.dispatcher.registerHandler(MessageType.BLOCKS, blocksHandler);
 
+        PingHandler pingHandler = new PingHandler();
+        this.dispatcher.registerHandler(MessageType.PING, pingHandler);
+
+        PongHandler pongHandler = new PongHandler();
+        this.dispatcher.registerHandler(MessageType.PONG, pongHandler);
+
+        GetPeersHandler getPeersHandler = new GetPeersHandler(this);
+        this.dispatcher.registerHandler(MessageType.GET_PEERS, getPeersHandler);
+
+        PeersHandler peersHandler = new PeersHandler(this);
+        this.dispatcher.registerHandler(MessageType.PEERS, peersHandler);
     }
 
     public PeerManager(String nodeId, int requestedPort, Blockchain blockchain) {
@@ -178,6 +194,53 @@ public class PeerManager implements AutoCloseable {
             peer.close();
         }
         activePeers.clear();
+    }
+
+    public void sendPing(PeerConnection peer){
+        try {
+            Message message = new Message(
+                MessageType.PING, 
+                Message.generateRequestId(), 
+                MessageSerializer.serializePayload(new PingPayload())
+            );
+            peer.send(message);
+        } catch (IOException e) {
+            System.err.println("Failed to send PING to " + peer.getRemoteAddress() + ": " + e.getMessage());
+        }
+    }
+
+    public void pingAllPeers(){
+        for (PeerConnection peer : this.activePeers.values()) {
+            if (peer.getState() == ConnectionState.ACTIVE) {
+                sendPing(peer);
+            }
+        }
+    }
+
+    public void checkPeerHealth(long timeoutMillis){
+        long now = System.currentTimeMillis();
+        for(Map.Entry<String, PeerConnection> entry : activePeers.entrySet()){
+            PeerConnection peer = entry.getValue();
+            if (now-peer.getLastSeen()>timeoutMillis) {
+                System.out.println("Peer " + entry.getKey() + " timed out. Closing connection.");
+                peer.close();
+                activePeers.remove(entry.getKey());
+            }
+        }
+    }
+
+    public void requestPeers(PeerConnection peer){
+        try {
+            peer.send(
+                new Message(
+                    MessageType.GET_PEERS,
+                    Message.generateRequestId(),
+                    "{}"
+                )
+            );
+        } catch (IOException e) {
+            System.err.println("Failed to send GET_PEERS to " + peer.getRemoteAddress() + ": " + e.getMessage());
+        }
     }
 
     public int getActualPort() {
