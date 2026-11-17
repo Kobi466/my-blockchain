@@ -1,14 +1,16 @@
 import dev.myblockchain.cli.BlockchainNode;
 import dev.myblockchain.cli.NodeCli;
 import dev.myblockchain.gui.BlockchainGui;
+import dev.myblockchain.gui.fx.BlockchainFxApp;
 
 public class Main {
     public static void main(String[] args) {
         int port = 8000;
         String nodeId = null;
-        int difficulty = 20; // Độ khó mặc định thân thiện để đào thử trên CLI
+        int difficulty = 2; // Độ khó mặc định thân thiện (2 số 0 đầu) để đào PoW nhanh trên GUI/CLI
         String seedPeer = null;
         boolean useGui = false;
+        boolean useSwing = false;
         boolean isBootstrap = false;
 
         for (int i = 0; i < args.length; i++) {
@@ -33,13 +35,16 @@ public class Main {
                 seedPeer = arg.substring(7);
             } else if (arg.equals("--peer")) {
                 if (i + 1 < args.length) seedPeer = args[++i];
-            } else if (arg.equals("--gui") || arg.equals("-g")) {
+            } else if (arg.equals("--gui") || arg.equals("-g") || arg.equals("--javafx")) {
                 useGui = true;
+            } else if (arg.equals("--swing")) {
+                useSwing = true;
             } else if (arg.equals("--bootstrap") || arg.equals("--seed") || arg.equals("-b")) {
                 isBootstrap = true;
             } else if (arg.equals("--help") || arg.equals("-h")) {
                 System.out.println("CÁCH SỬ DỤNG: java -jar my-blockchain.jar [TÙY CHỌN]");
-                System.out.println("  --gui, -g                Mở giao diện đồ họa Java Swing");
+                System.out.println("  --gui, -g, --javafx      Mở giao diện đồ họa JavaFX (Light Web3 Dashboard)");
+                System.out.println("  --swing                  Mở giao diện đồ họa Java Swing (Legacy)");
                 System.out.println("  --bootstrap, -b          Chạy chế độ Bootstrap Seed Node (trung tâm điều phối danh bạ)");
                 System.out.println("  --port, -p <cổng>        Cổng P2P lắng nghe (mặc định: 8000)");
                 System.out.println("  --node-id, -id <tên>     Định danh của node (mặc định: node-<port>)");
@@ -94,9 +99,12 @@ public class Main {
                         break;
                     }
                 }
-            } else if (useGui) {
-                System.out.println("Đang khởi động giao diện đồ họa Java Swing...");
+            } else if (useSwing) {
+                System.out.println("Đang khởi động giao diện đồ họa Java Swing (Legacy)...");
                 BlockchainGui.launch(node);
+            } else if (useGui) {
+                System.out.println("Đang khởi động giao diện đồ họa JavaFX (Light Web3 Dashboard)...");
+                BlockchainFxApp.launchApp(node);
             } else {
                 NodeCli cli = new NodeCli(node);
                 cli.run();
