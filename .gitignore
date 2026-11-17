@@ -15,3 +15,9 @@
 # OS/editor temporary files
 .DS_Store
 *~
+
+# Blockchain runtime persistence
+peers-*.json
+data/
+graphify-out/
+
