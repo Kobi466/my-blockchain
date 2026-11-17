@@ -13,6 +13,7 @@ import dev.myblockchain.network.peer.PeerManager;
 import dev.myblockchain.network.protocol.MessageHandler;
 
 public class PeersHandler implements MessageHandler{
+    private static final int MAX_PEERS_PER_MESSAGE = 50;
     private final PeerManager peerManager;
 
     public PeersHandler(PeerManager peerManager) {
@@ -29,8 +30,12 @@ public class PeersHandler implements MessageHandler{
             if (payload==null || payload.peers()==null) {
                 return;
             }
+            int processed = 0;
             for(PeerInfo info : payload.peers()){
                 if (info == null) continue;
+                if (++processed > MAX_PEERS_PER_MESSAGE) break;
+                if (info.port() <= 0 || info.port() > 65535) continue;
+                if (info.host() == null || info.host().isBlank()) continue;
                 if (info.nodeId().equals(peerManager.getNodeId())) continue;
                 if (("localhost".equals(info.host()) || "127.0.0.1".equals(info.host()))
                         && info.port() == peerManager.getActualPort()) {
@@ -39,12 +44,18 @@ public class PeersHandler implements MessageHandler{
                 if (peerManager.getActivePeers().containsKey(info.nodeId())) {
                     continue;
                 }
-                try {
-                    peerManager.connectTo(info.host(), info.port());
-                    System.out.println("Discovered and connecting to peer: " + info.nodeId() + "@" + info.host() + ":" + info.port());
-                } catch (IOException e) {
-                    System.err.println("Could not connect to discovered peer " + info.nodeId() + ": " + e.getMessage());
-                }
+                Thread connectThread = new Thread(()->{
+                        try{
+                            this.peerManager.connectTo(info.host(), info.port());
+                            System.out.println("Discovered and connecting to peer: " + info.nodeId() + "@" + info.host() + ":" + info.port());
+                        }catch(IOException e){
+                            System.err.println("Could not connect to discovered peer " + info.nodeId() + ": " + e.getMessage());
+                        }
+                    }
+                    , "peer-discovery-"+info.nodeId()
+                );
+                connectThread.setDaemon(true);
+                connectThread.start();
             }
         } catch (IOException e) {
             System.err.println("Failed to handle PEERS from " + peer.getRemoteAddress() + ": " + e.getMessage());

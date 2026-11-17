@@ -1,5 +1,6 @@
 package dev.myblockchain.network;
 
+import dev.myblockchain.core.Block;
 import dev.myblockchain.core.Blockchain;
 import dev.myblockchain.core.Mempool;
 import dev.myblockchain.core.Transaction;
@@ -97,8 +98,14 @@ class PeerSyncTest {
         Mempool mempool1 = new Mempool();
         Mempool mempool2 = new Mempool();
 
+        Wallet sender = new Wallet();
+        // Cả 2 chain cùng có 1 block ban đầu cấp vốn 50 coin cho sender
+        Block fundBlock = chain1.minePendingTransactions(sender.getAddress(), mempool1, 10);
+        chain2.addMinedBlock(fundBlock);
+
         // Node 2 có sẵn 1 transaction trong mempool chờ xử lý
-        Transaction pendingTx = createSignedTx("Bob", 15L);
+        Transaction pendingTx = new Transaction(sender.getAddress(), "Bob", 15L, sender.getPublicKeyHex());
+        pendingTx.sign(sender.getPrivateKey());
         System.out.println("[TX] Tạo giao dịch chờ | TxID: " + pendingTx.getTxId() + " | Receiver: Bob | Amount: 15");
 
         mempool2.addTransaction(pendingTx);
@@ -108,7 +115,7 @@ class PeerSyncTest {
         mempool1.addTransaction(pendingTx);
         System.out.println("[MINING] Node 1 đưa Tx vào Mempool 1 và tiến hành đào Block...");
         chain1.minePendingTransactions("miner-1", mempool1, 10);
-        assertEquals(2, chain1.getSize());
+        assertEquals(3, chain1.getSize());
 
         System.out.println("\n[STATE TRƯỚC SYNC]");
         System.out.println("   -> Node 1 | Height: " + chain1.getSize() + " | Mempool size: " + mempool1.size() + " | Latest Hash: " + chain1.getLatestBlock().getHash());
@@ -121,13 +128,13 @@ class PeerSyncTest {
             node2.start();
             System.out.println("\n[NETWORK] Khởi động Node 1 (port " + node1.getActualPort() + ") & Node 2 (port " + node2.getActualPort() + ")");
 
-            // Node 1 kết nối sang Node 2 (Node 2 nhận HANDSHAKE với Height 2 > Height 1)
-            System.out.println("[CONNECT] Node 1 (Height 2) chủ động kết nối -> Node 2 (Height 1)...");
+            // Node 1 kết nối sang Node 2 (Node 2 nhận HANDSHAKE với Height 3 > Height 2)
+            System.out.println("[CONNECT] Node 1 (Height 3) chủ động kết nối -> Node 2 (Height 2)...");
             node1.connectTo("localhost", node2.getActualPort());
 
             long deadline = System.currentTimeMillis() + 2500;
             while (System.currentTimeMillis() < deadline) {
-                if (chain2.getSize() == 2) {
+                if (chain2.getSize() == 3) {
                     break;
                 }
                 Thread.sleep(20);
@@ -138,7 +145,7 @@ class PeerSyncTest {
             System.out.println("   -> Node 2 | Height: " + chain2.getSize() + " | Mempool size: " + mempool2.size() + " | Latest Hash: " + chain2.getLatestBlock().getHash());
             System.out.println("   -> Mempool 2 còn chứa pendingTx không? " + mempool2.contains(pendingTx.getTxId()));
 
-            assertEquals(2, chain2.getSize());
+            assertEquals(3, chain2.getSize());
             assertEquals(chain1.getLatestBlock().getHash(), chain2.getLatestBlock().getHash());
             assertEquals(0, mempool2.size(), "Mempool của Node 2 phải tự động xóa transaction đã lên chuỗi");
 

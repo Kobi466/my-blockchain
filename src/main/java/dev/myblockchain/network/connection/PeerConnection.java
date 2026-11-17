@@ -62,9 +62,13 @@ public class PeerConnection implements AutoCloseable {
                     break; // End of stream reached
                 }
                 this.lastSeen = System.currentTimeMillis();
-                Message message = MessageSerializer.deserialize(frameData);
-                // Dispatch the message to the appropriate handler
-                dispatcher.dispatch(this, message);
+                try {
+                    Message message = MessageSerializer.deserialize(frameData);
+                    // Dispatch the message to the appropriate handler
+                    dispatcher.dispatch(this, message);
+                } catch (Exception e) {
+                    System.err.println("Dropping malformed message from " + getRemoteAddress() + ": " + e.getMessage());
+                }
             }
         } catch (IOException e) {
             // Handle exception, possibly log it
@@ -84,15 +88,25 @@ public class PeerConnection implements AutoCloseable {
             socket.getInetAddress().getHostAddress() + ":" + socket.getPort() : "Unknown";
     }
 
+    public String getRemoteHost() {
+        return (socket != null && socket.getInetAddress() != null) ?
+                socket.getInetAddress().getHostAddress() : "127.0.0.1";
+    }
+
+    public int getRemotePort() {
+        return (socket != null) ? socket.getPort() : 0;
+    }
+
 
     @Override
     public synchronized void close(){
-        if (!running.getAndSet(false)) {
+        this.running.set(false);
+        if (this.state == ConnectionState.DISCONNECTED && (socket == null || socket.isClosed())) {
             return;
         }
         this.state = ConnectionState.CLOSING;
         try {
-            if (!socket.isClosed()) {
+            if (socket != null && !socket.isClosed()) {
                 socket.close();
             }
         } catch (IOException e) {

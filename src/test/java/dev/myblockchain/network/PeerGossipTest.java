@@ -38,6 +38,12 @@ class PeerGossipTest {
         Mempool mempool2 = new Mempool();
         Mempool mempool3 = new Mempool();
 
+        Wallet sender = new Wallet();
+        // Cả 3 chain cùng thống nhất 1 block ban đầu để cấp vốn 50 coin cho sender
+        Block initialBlock = chain1.minePendingTransactions(sender.getAddress(), mempool1, 10);
+        chain2.addMinedBlock(initialBlock);
+        chain3.addMinedBlock(initialBlock);
+
         try (PeerManager node1 = new PeerManager("node-1", 0, chain1, mempool1);
              PeerManager node2 = new PeerManager("node-2", 0, chain2, mempool2);
              PeerManager node3 = new PeerManager("node-3", 0, chain3, mempool3)) {
@@ -79,7 +85,8 @@ class PeerGossipTest {
             // PHẦN 1: GOSSIP TRANSACTION (Node 1 -> Node 2 -> Node 3)
             // -------------------------------------------------------------
             System.out.println("\n--- PHẦN 1: GOSSIP TRANSACTION (Node 1 -> Node 2 -> Node 3) ---");
-            Transaction tx = createSignedTx("Bob", 25L);
+            Transaction tx = new Transaction(sender.getAddress(), "Bob", 25L, sender.getPublicKeyHex());
+            tx.sign(sender.getPrivateKey());
             System.out.println("[TX] Đã tạo giao dịch mới:");
             System.out.println("   -> TxID    : " + tx.getTxId());
             System.out.println("   -> Người nhận: Bob | Số lượng: 25");
@@ -114,7 +121,7 @@ class PeerGossipTest {
             System.out.println("[NODE-3] Đang tiến hành đào (mine) block mới từ Mempool 3...");
             Block minedBlock = chain3.minePendingTransactions("miner-3", mempool3, 10);
             assertNotNull(minedBlock);
-            assertEquals(2, chain3.getSize());
+            assertEquals(3, chain3.getSize());
             assertEquals(0, mempool3.size(), "Mempool Node 3 phải rỗng sau khi đào");
 
             System.out.println("[MINED] Node 3 đã đào thành công Block mới:");
@@ -126,10 +133,10 @@ class PeerGossipTest {
             System.out.println("[NODE-3] Đang broadcast Block vừa đào tới mạng...");
             node3.broadcastBlock(minedBlock);
 
-            // Chờ Block lan truyền ngược về Node 1 (qua Node 2)
-            deadline = System.currentTimeMillis() + 2000;
+            // Chờ Block lan truyền tới cả Node 1 và Node 2
+            deadline = System.currentTimeMillis() + 3000;
             while (System.currentTimeMillis() < deadline) {
-                if (chain1.getSize() == 2) {
+                if (chain1.getSize() == 3 && chain2.getSize() == 3) {
                     break;
                 }
                 Thread.sleep(20);
@@ -141,8 +148,8 @@ class PeerGossipTest {
             System.out.println("   -> Node 3 | Chain size: " + chain3.getSize() + " | Latest Hash: " + chain3.getLatestBlock().getHash() + " | Mempool size: " + mempool3.size());
 
             // Kiểm chứng Blockchain ở cả 3 node đồng nhất tuyệt đối
-            assertEquals(2, chain2.getSize(), "Node 2 phải cập nhật lên 2 blocks");
-            assertEquals(2, chain1.getSize(), "Node 1 phải cập nhật lên 2 blocks");
+            assertEquals(3, chain2.getSize(), "Node 2 phải cập nhật lên 3 blocks");
+            assertEquals(3, chain1.getSize(), "Node 1 phải cập nhật lên 3 blocks");
             assertEquals(minedBlock.getHash(), chain1.getLatestBlock().getHash(), "Hash block mới nhất ở Node 1 phải khớp với Node 3");
             assertEquals(minedBlock.getHash(), chain2.getLatestBlock().getHash(), "Hash block mới nhất ở Node 2 phải khớp với Node 3");
 
@@ -153,6 +160,88 @@ class PeerGossipTest {
             System.out.println("\n=======================================================");
             System.out.println("=== HOÀN TẤT: Toàn bộ 3 Node đã đồng bộ Block & Mempool ===");
             System.out.println("=======================================================\n");
+        }
+    }
+
+    @Test
+    @DisplayName("P2P Solvency Filter: Khi nhận giao dịch qua gossip, drop ngay lập tức nếu người gửi không đủ tiền")
+    void testP2PSolvencyFilterDropsInsolventTransaction() throws Exception {
+        System.out.println("\n=== TEST: P2P Solvency Filter Drops Insolvent Tx ===");
+        long sharedGenesisTime = System.currentTimeMillis();
+        Blockchain chain1 = new Blockchain(2, sharedGenesisTime);
+        Blockchain chain2 = new Blockchain(2, sharedGenesisTime);
+        Blockchain chain3 = new Blockchain(2, sharedGenesisTime);
+
+        Mempool mempool1 = new Mempool();
+        Mempool mempool2 = new Mempool();
+        Mempool mempool3 = new Mempool();
+
+        try (PeerManager node1 = new PeerManager("node-1", 0, chain1, mempool1);
+             PeerManager node2 = new PeerManager("node-2", 0, chain2, mempool2);
+             PeerManager node3 = new PeerManager("node-3", 0, chain3, mempool3)) {
+
+            node1.start();
+            node2.start();
+            node3.start();
+
+            // Topology: node1 <-> node2 <-> node3
+            node1.connectTo("localhost", node2.getActualPort());
+            node2.connectTo("localhost", node3.getActualPort());
+
+            long deadline = System.currentTimeMillis() + 2000;
+            while (System.currentTimeMillis() < deadline) {
+                if (node1.getActivePeers().containsKey("node-2") &&
+                    node2.getActivePeers().containsKey("node-1") &&
+                    node2.getActivePeers().containsKey("node-3") &&
+                    node3.getActivePeers().containsKey("node-2")) {
+                    break;
+                }
+                Thread.sleep(20);
+            }
+
+            // Kịch bản 1: Kẻ tấn công có 0 coin trên chuỗi gửi giao dịch 10 coin
+            Wallet zeroBalanceWallet = new Wallet();
+            Transaction spamTx = new Transaction(zeroBalanceWallet.getAddress(), "Victim", 10L, zeroBalanceWallet.getPublicKeyHex());
+            spamTx.sign(zeroBalanceWallet.getPrivateKey());
+
+            // Node 1 broadcast trực tiếp thông điệp TRANSACTION qua peer
+            node1.broadcastTransaction(spamTx);
+
+            Thread.sleep(200);
+
+            // Node 2 và Node 3 phải drop ngay lập tức, không lưu vào mempool, không broadcast rác
+            assertFalse(mempool2.contains(spamTx.getTxId()), "Node 2 phải drop giao dịch của ví 0 coin");
+            assertFalse(mempool3.contains(spamTx.getTxId()), "Node 3 không nhận được giao dịch rác");
+            assertEquals(0, mempool2.size());
+            assertEquals(0, mempool3.size());
+
+            // Kịch bản 2: Ví có 50 coin trên chuỗi nhưng đã có 40 coin chờ xuất (Available = 10 coin)
+            Wallet fundedWallet = new Wallet();
+            Block fundBlock = chain1.minePendingTransactions(fundedWallet.getAddress(), mempool1, 10);
+            chain2.addMinedBlock(fundBlock);
+            chain3.addMinedBlock(fundBlock);
+
+            // Giả lập Node 2 và Node 3 đã có sẵn 1 pending tx 40 coin trong mempool
+            Transaction pending40 = new Transaction(fundedWallet.getAddress(), "Bob", 40L, fundedWallet.getPublicKeyHex());
+            pending40.sign(fundedWallet.getPrivateKey());
+            mempool2.addTransaction(pending40);
+            mempool3.addTransaction(pending40);
+            assertEquals(1, mempool2.size());
+            assertEquals(40L, mempool2.getPendingOutgoing(fundedWallet.getAddress()));
+            assertEquals(40L, mempool3.getPendingOutgoing(fundedWallet.getAddress()));
+
+            // Node 1 gửi thêm 1 giao dịch 20 coin (20 > available 10)
+            Transaction overspendingTx = new Transaction(fundedWallet.getAddress(), "Charlie", 20L, fundedWallet.getPublicKeyHex());
+            overspendingTx.sign(fundedWallet.getPrivateKey());
+            node1.broadcastTransaction(overspendingTx);
+
+            Thread.sleep(200);
+
+            // Cả Node 2 và Node 3 phải drop overspendingTx do không đủ số dư khả dụng (50 - 40 = 10 < 20)
+            assertFalse(mempool2.contains(overspendingTx.getTxId()), "Node 2 phải từ chối overspending transaction");
+            assertFalse(mempool3.contains(overspendingTx.getTxId()), "Node 3 phải từ chối overspending transaction");
+            assertEquals(1, mempool2.size(), "Mempool Node 2 chỉ giữ pendingTx 40 ban đầu");
+            assertEquals(1, mempool3.size(), "Mempool Node 3 chỉ giữ pendingTx 40 ban đầu");
         }
     }
 }

@@ -44,6 +44,11 @@ public class HandShakeHandler implements MessageHandler {
 
     private void handleHandshake(PeerConnection peer, Message message) {
         // Handle the handshake message
+        if (peer.getState()==ConnectionState.ACTIVE) {
+            System.err.println("Unexpected re-handshake from active peer " + peer.getRemoteAddress());
+            peer.close();
+            return;
+        }
         try {
             HandshakePayload payload = MessageSerializer.deserializePayload(message.getPayload(), HandshakePayload.class);
             // validate yourself
@@ -61,7 +66,7 @@ public class HandShakeHandler implements MessageHandler {
             this.requestBlocksIfNeeded(peer, payload.chainHeight());
             this.peerManager.requestPeers(peer);
             System.out.println("Handshake completed with peer: " + payload.nodeId() + " (Height: " + payload.chainHeight() + ")");
-        } catch (IOException e) {
+        } catch (Exception e) {
             System.err.println("Failed to handle HANDSHAKE: " + e.getMessage());
             peer.close();
         }
@@ -69,6 +74,10 @@ public class HandShakeHandler implements MessageHandler {
 
     private void handleHandshakeAck(PeerConnection peer, Message message) {
         // Handle the handshake acknowledgment message
+        if (peer.getState() == ConnectionState.ACTIVE) {
+            peer.close();
+            return;
+        }
         try {
             HandshakeAckPayload payloadAck = MessageSerializer.deserializePayload(message.getPayload(), HandshakeAckPayload.class);
             if (payloadAck.isSuccess()){
@@ -88,7 +97,7 @@ public class HandShakeHandler implements MessageHandler {
                 System.err.println("Handshake rejected by peer: " + payloadAck.message());
                 peer.close();
             }
-        } catch (IOException e) {
+        } catch (Exception e) {
             System.err.println("Failed to handle HANDSHAKE_ACK: " + e.getMessage());
             peer.close();
         }

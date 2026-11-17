@@ -1,25 +1,32 @@
 package dev.myblockchain.core;
 
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 public class Blockchain {
-    public static final int DEFAULT_DIFFICULTY = 4;
+    public static final int DEFAULT_DIFFICULTY = 5;
     public static final int DIFFICULTY_ADJUSTMENT_INTERVAL = 5;
     public static final long TARGET_BLOCK_TIME_MS = 1000L;
     public static final long MINING_REWARD = 50L;
+    public static final long DEFAULT_GENESIS_TIMESTAMP = 1731800000000L;
     
     private final int difficulty;
     private final List<Block> chain;
+    private final Set<String> chainTxIds = new HashSet<>();
 
     public Blockchain() {
         this(DEFAULT_DIFFICULTY);
     }
 
      public Blockchain(int difficulty) {
-        this(difficulty, System.currentTimeMillis());
+        this(difficulty, DEFAULT_GENESIS_TIMESTAMP);
     }
 
     public Blockchain(int difficulty, long genesisTimestamp) {
@@ -37,7 +44,7 @@ public class Blockchain {
         return new Block(0, timestamp, "0", Collections.emptyList(), 0L, this.difficulty);
     }
 
-    public Block getLatestBlock() {
+    public synchronized Block getLatestBlock() {
         return this.chain.get(this.chain.size() - 1);
     }
 
@@ -45,27 +52,27 @@ public class Blockchain {
      * Thuật toán tự điều chỉnh độ khó (DAA):
      * Sau mỗi chu kỳ DIFFICULTY_ADJUSTMENT_INTERVAL blocks, tính toán lại độ khó dựa trên thời gian thực tế.
      */
-    public int getNextDifficulty(){
-        Block latestBlock = getLatestBlock();
+    public synchronized int getNextDifficulty() {
+        return computeNextDifficulty(this.chain);
+    }
+
+    private static int computeNextDifficulty(List<Block> chain) {
+        Block latestBlock = chain.get(chain.size() - 1);
         int nextIndex = latestBlock.getIndex() + 1;
-        if(nextIndex % DIFFICULTY_ADJUSTMENT_INTERVAL != 0){
+        if (nextIndex % DIFFICULTY_ADJUSTMENT_INTERVAL != 0) {
             return latestBlock.getDifficulty();
         }
-        Block previousAdjustmentBlock = this.chain.get(nextIndex - DIFFICULTY_ADJUSTMENT_INTERVAL);
+        Block previousAdjustmentBlock = chain.get(chain.size() - DIFFICULTY_ADJUSTMENT_INTERVAL);
         long actualTimeTaken = latestBlock.getTimestamp() - previousAdjustmentBlock.getTimestamp();
-        // System.out.println("Actual time taken for last " + DIFFICULTY_ADJUSTMENT_INTERVAL + " blocks: " + actualTimeTaken + " ms");
         long expectedTime = TARGET_BLOCK_TIME_MS * (DIFFICULTY_ADJUSTMENT_INTERVAL - 1);
-        // System.out.println("Expected time for last " + DIFFICULTY_ADJUSTMENT_INTERVAL + " blocks: " + expectedTime + " ms");
         int currentDifficulty = latestBlock.getDifficulty();
         if (actualTimeTaken < expectedTime / 2) {
-            return currentDifficulty + 1;
-        } else if (actualTimeTaken > expectedTime * 2) {
-            return Math.max(1, currentDifficulty - 1);
-        } else {
-            return currentDifficulty;
+            return Math.min(64, currentDifficulty + 1);
         }
-
-        // this.difficulty = nextDifficulty;
+        if (actualTimeTaken > expectedTime * 2) {
+            return Math.max(1, currentDifficulty - 1);
+        }
+        return currentDifficulty;
     }
 
 
@@ -77,7 +84,7 @@ public class Blockchain {
      * @param maxBatchSize Số lượng giao dịch tối đa lấy từ Mempool.
      * @return Block mới được đào thành công và đã thêm vào chuỗi.
      */
-    public Block minePendingTransactions(String minerAddress, Mempool mempool, int maxBatchSize){
+    public synchronized Block minePendingTransactions(String minerAddress, Mempool mempool, int maxBatchSize){
         Objects.requireNonNull(minerAddress, "Miner address cannot be null");
         if (minerAddress.isEmpty()) {
             throw new IllegalArgumentException("Miner address cannot be empty");
@@ -92,10 +99,28 @@ public class Blockchain {
 
         // Tạo giao dịch Coinbase thưởng cho thợ đào giao dich đầu tiên trong block, không cần người gửi (from).
         Transaction coinbaseTx = Transaction.createCoinbase(minerAddress, MINING_REWARD);
-        List<Transaction> pendingBatch = mempool.pollBatch(maxBatchSize);
+        List<Transaction> pendingBatch = mempool.peekBatch(maxBatchSize).stream()
+            .filter(tx -> !tx.isCoinbase())
+            .toList();
+
+        // Lọc giao dịch đảm bảo không làm âm số dư của người gửi (Miner Solvency Guard)
+        Map<String, Long> runningBalances = new HashMap<>();
+        List<Transaction> validBatch = new ArrayList<>();
+        for (Transaction tx : pendingBatch) {
+            long bal = runningBalances.computeIfAbsent(tx.getFrom(), this::getBalance);
+            if (bal >= tx.getAmount()) {
+                validBatch.add(tx);
+                runningBalances.put(tx.getFrom(), bal - tx.getAmount());
+                if (tx.getTo() != null && !tx.getTo().isEmpty()) {
+                    long toBal = runningBalances.computeIfAbsent(tx.getTo(), this::getBalance);
+                    runningBalances.put(tx.getTo(), toBal + tx.getAmount());
+                }
+            }
+        }
+
         List<Transaction> transactionsToMine = new ArrayList<>();
         transactionsToMine.add(0, coinbaseTx); // Thêm giao dịch Coinbase vào đầu danh sách giao dịch
-        transactionsToMine.addAll(pendingBatch); // Thêm các giao dịch còn lại từ Mempool
+        transactionsToMine.addAll(validBatch); // Thêm các giao dịch hợp lệ từ Mempool
         Block latestBlock = this.getLatestBlock();
         int nextDifficulty = this.getNextDifficulty();
         Block newBlock = new Block(
@@ -108,11 +133,16 @@ public class Blockchain {
         );
         newBlock.mineBlock(nextDifficulty);
         this.chain.add(newBlock);
+        for (Transaction tx : transactionsToMine) {
+            if (!tx.isCoinbase()) {
+                this.chainTxIds.add(tx.getTxId());
+            }
+        }
         mempool.removeTransactions(pendingBatch);
         return newBlock;
     }
 
-    public void addBlock(List<Transaction> transactions) {
+    public synchronized void addBlock(List<Transaction> transactions) {
         Block latestBlock = this.getLatestBlock();
         int nextDifficulty = this.getNextDifficulty();
         Block newBlock = new Block(
@@ -125,6 +155,13 @@ public class Blockchain {
         );
         newBlock.mineBlock(nextDifficulty);
         this.chain.add(newBlock);
+        if (transactions != null) {
+            for (Transaction tx : transactions) {
+                if (!tx.isCoinbase()) {
+                    this.chainTxIds.add(tx.getTxId());
+                }
+            }
+        }
     }
 
     /**
@@ -148,6 +185,14 @@ public class Blockchain {
             return false;
         }
 
+        if (block.getTimestamp()<latestBlock.getTimestamp()) {
+            return false;
+        }
+
+        if (block.getDifficulty()!=computeNextDifficulty(this.chain)) {
+            return false;
+        }
+
         if (!block.getHash().equals(block.calculateHash())) {
             return false;
         }
@@ -162,8 +207,9 @@ public class Blockchain {
             return false;
         }
 
-        // Kiểm tra quy tắc Coinbase và chữ ký số mọi giao dịch trong block
+        // Kiểm tra quy tắc Coinbase, chữ ký số và chống trùng lặp / replay mọi giao dịch trong block
         List<Transaction> txs = block.getTransactions();
+        Set<String> blockTxIds = new HashSet<>();
         boolean hasCoinbase = false;
         for (int t = 0; t < txs.size(); t++) {
             Transaction tx = txs.get(t);
@@ -176,18 +222,26 @@ public class Blockchain {
                 if (!tx.isSignatureValid()) {
                     return false;
                 }
+                if (!blockTxIds.add(tx.getTxId()) || this.chainTxIds.contains(tx.getTxId())) {
+                    return false;
+                }
             }
         }
 
         this.chain.add(block);
+        for (Transaction tx : txs) {
+            if (!tx.isCoinbase()) {
+                this.chainTxIds.add(tx.getTxId());
+            }
+        }
         return true;
     }
 
-    public boolean isChainValid() {
+    public synchronized boolean isChainValid() {
         return this.isValidChain(this.chain);
     }
 
-    public boolean isValidChain(List<Block> chainToCheck) {
+    public synchronized boolean isValidChain(List<Block> chainToCheck) {
         if (chainToCheck == null || chainToCheck.isEmpty()) {
             return false;
         }
@@ -211,6 +265,7 @@ public class Blockchain {
         if (!Objects.equals(genesisMerkleRoot, MerkleTree.calculateMerkleRoot(genesisBlock.getTransactions()))) {
             return false;
         }
+        Set<String> seenChainTxIds = new HashSet<>();
         for (int i = 1; i < chainToCheck.size(); i++) {
             Block currentBlock = chainToCheck.get(i);
             Block previousBlock = chainToCheck.get(i - 1);
@@ -225,6 +280,7 @@ public class Blockchain {
             }
 
             List<Transaction> transactions = currentBlock.getTransactions();
+            Set<String> blockTxIds = new HashSet<>();
             boolean hasCoinbase = false ;            
             // Thẩm định tính toàn vẹn chữ ký mọi giao dịch trong block
             for (int t = 0; t < transactions.size(); t++) {
@@ -243,6 +299,9 @@ public class Blockchain {
                     if (!tx.isSignatureValid()) {
                         return false;
                     }
+                    if (!blockTxIds.add(tx.getTxId()) || !seenChainTxIds.add(tx.getTxId())) {
+                        return false;
+                    }
                 }
             }
 
@@ -255,7 +314,14 @@ public class Blockchain {
             }
 
             // Độ khó trong cùng 1 epoch không được phép tự ý thay đổi
-            if (i % DIFFICULTY_ADJUSTMENT_INTERVAL != 0 && currentBlock.getDifficulty() != previousBlock.getDifficulty()) {
+            // if (i % DIFFICULTY_ADJUSTMENT_INTERVAL != 0 && currentBlock.getDifficulty() != previousBlock.getDifficulty()) {
+            //     return false;
+            // }
+
+            if (currentBlock.getTimestamp() < previousBlock.getTimestamp()) {
+                return false;
+            }
+            if (currentBlock.getDifficulty() != computeNextDifficulty(chainToCheck.subList(0, i))) {
                 return false;
             }
 
@@ -268,18 +334,23 @@ public class Blockchain {
     }
 
     /**
-     * Thay thế chuỗi hiện tại bằng chuỗi mới dài hơn và hợp lệ hơn (Nakamoto Consensus / Longest Chain Rule).
+     * Thay thế chuỗi hiện tại bằng chuỗi mới có tổng công sức tính toán (Chainwork) lớn hơn và hợp lệ hơn (Nakamoto Consensus).
      *
      * @param newChain Chuỗi khối mới nhận được từ peer.
-     * @return true nếu thay thế thành công, false nếu chuỗi mới ngắn hơn hoặc không hợp lệ.
+     * @return true nếu thay thế thành công, false nếu chuỗi mới có Chainwork thấp hơn hoặc không hợp lệ.
      */
     public synchronized boolean replaceChain(List<Block> newChain) {
-        if (newChain == null || newChain.size() <= this.chain.size()) {
-            return false; // Chỉ thay thế khi chuỗi mới DÀI HƠN chuỗi hiện tại
+        if (newChain == null || newChain.isEmpty()) {
+            return false;
         }
 
         // Genesis block của chuỗi mới phải khớp với Genesis block của mạng này
         if (!newChain.get(0).getHash().equals(this.chain.get(0).getHash())) {
+            return false;
+        }
+
+        // Quy tắc Nakamoto Consensus: Chỉ thay thế khi chuỗi mới có tổng Chainwork LỚN HƠN chuỗi hiện tại
+        if (calculateChainwork(newChain).compareTo(calculateChainwork(this.chain)) <= 0) {
             return false;
         }
 
@@ -290,15 +361,44 @@ public class Blockchain {
 
         this.chain.clear();
         this.chain.addAll(newChain);
+        this.chainTxIds.clear();
+        for (Block b : this.chain) {
+            for (Transaction tx : b.getTransactions()) {
+                if (!tx.isCoinbase()) {
+                    this.chainTxIds.add(tx.getTxId());
+                }
+            }
+        }
         return true;
     }
 
-
-    public List<Block> getChain() {
-        return Collections.unmodifiableList(chain);
+    /**
+     * Tính tổng công sức tính toán Proof of Work tích lũy (Chainwork) của một chuỗi khối.
+     * Mỗi block có độ khó hex d tương ứng với khối lượng băm trung bình là 16^d.
+     */
+    public static BigInteger calculateChainwork(List<Block> chain) {
+        if (chain == null || chain.isEmpty()) {
+            return BigInteger.ZERO;
+        }
+        BigInteger totalWork = BigInteger.ZERO;
+        for (Block b : chain) {
+            totalWork = totalWork.add(BigInteger.valueOf(16).pow(Math.min(b.getDifficulty(), 64)));
+        }
+        return totalWork;
     }
 
-    public int getSize() {
+    public synchronized boolean isTransactionOnChain(String txId) {
+        if (txId == null || txId.isEmpty()) {
+            return false;
+        }
+        return this.chainTxIds.contains(txId);
+    }
+
+    public synchronized List<Block> getChain() {
+        return Collections.unmodifiableList(new ArrayList<>(this.chain));
+    }
+
+    public synchronized int getSize() {
         return this.chain.size();
     }
 
@@ -309,7 +409,7 @@ public class Blockchain {
     /**
      * Tính toán số dư khả dụng hiện tại của một địa chỉ ví bằng cách duyệt toàn bộ chuỗi.
      */
-    public long getBalance(String address){
+    public synchronized long getBalance(String address){
         if (address == null || address.isEmpty()) {
             return 0L;
         }
@@ -325,6 +425,16 @@ public class Blockchain {
             }
         }
         return balance;
+    }
+
+    public synchronized boolean isSolvent(Transaction tx) {
+        if (tx == null) {
+            return false;
+        }
+        if (tx.isCoinbase()) {
+            return true;
+        }
+        return getBalance(tx.getFrom()) >= tx.getAmount();
     }
 
     public synchronized List<Block> getBlocksFrom(int fromIndex, int maxCount){

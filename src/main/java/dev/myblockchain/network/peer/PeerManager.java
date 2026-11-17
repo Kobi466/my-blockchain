@@ -1,12 +1,21 @@
 package dev.myblockchain.network.peer;
 
 import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 import dev.myblockchain.core.Block;
 import dev.myblockchain.core.Blockchain;
@@ -49,12 +58,20 @@ public class PeerManager implements AutoCloseable {
     private final Map<String, PeerConnection> activePeers = new ConcurrentHashMap<>();
     private final AtomicBoolean running = new AtomicBoolean(false);
     private Thread serverThread;
+    private ScheduledExecutorService heartbeatExecutor;
+    private final List<InetSocketAddress> seedNodes = new CopyOnWriteArrayList<>();
+    private final List<Consumer<String>> logListeners = new CopyOnWriteArrayList<>();
+    private boolean autoDiscoveryEnabled = false;
+    private Path persistencePath;
+
+    private static final int CONNECT_TIMEOUT_MILLIS = 5_000;
 
     public PeerManager(String nodeId, int requestedPort, Blockchain blockchain, Mempool mempool) {
         this.nodeId = Objects.requireNonNull(nodeId, "nodeId cannot be null");
         this.requestedPort = requestedPort;
         this.blockchain = Objects.requireNonNull(blockchain, "blockchain cannot be null");
         this.mempool = Objects.requireNonNull(mempool, "mempool cannot be null");
+        this.persistencePath = Path.of("peers-" + nodeId + ".json");
         this.dispatcher = new MessageDispatcher();
 
         HandShakeHandler handShakeHandler = new HandShakeHandler(nodeId, requestedPort, blockchain, this);
@@ -92,22 +109,57 @@ public class PeerManager implements AutoCloseable {
 
 
     public synchronized void start() throws IOException{
-        if (running.getAndSet(true)){
-            return; // Already running
+        if (running.get()) {
+            return;
         }
         this.serverSocket = new ServerSocket(this.requestedPort);
         this.actualPort = serverSocket.getLocalPort();
+        this.running.set(true);
 
         this.serverThread = new Thread(this::acceptLoop);
         this.serverThread.setDaemon(true);
         this.serverThread.start();
         System.out.println("P2P Node [" + nodeId + "] listening on port " + actualPort);
+
+        //Ping pong 10s 1 lan giu ket noi socket va phat hien peer chet va xoa no
+        this.heartbeatExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "peer-heartbeat-" + nodeId);
+            t.setDaemon(true);
+            return t;
+        });
+        this.heartbeatExecutor.scheduleAtFixedRate(() -> {
+            if (running.get()) {
+                pingAllPeers();
+                if (activePeers.isEmpty() && !seedNodes.isEmpty()) {
+                    discoverBootstrapPeers();
+                } else if (!activePeers.isEmpty()) {
+                    saveActivePeers();
+                }
+            }
+        }, 10, 10, TimeUnit.SECONDS);
+
+        if (persistencePath != null) {
+            List<PeerRecord> saved = PeerPersistence.loadPeers(persistencePath);
+            for (PeerRecord r : saved) {
+                if (r.port() != actualPort) {
+                    addSeedNode(r.host(), r.port());
+                }
+            }
+            if (!saved.isEmpty()) {
+                log("Đã nạp " + saved.size() + " peer từ tệp danh bạ " + persistencePath);
+            }
+        }
+
+        if (!seedNodes.isEmpty()) {
+            discoverBootstrapPeers();
+        }
     }
 
     private void acceptLoop(){
         while(running.get()&&!serverSocket.isClosed()){
             try {
                 Socket clientSocket = serverSocket.accept();
+                clientSocket.setSoTimeout(30_000);
                 PeerConnection peerConnection = new PeerConnection(clientSocket, this.dispatcher);
                 peerConnection.startListening(() -> removePeer(peerConnection));
             } catch (IOException e) {
@@ -122,7 +174,9 @@ public class PeerManager implements AutoCloseable {
         if (!running.get()){
             throw new IllegalStateException("PeerManager is not running. Call start() before connecting to peers.");
         }
-        Socket socket = new Socket(host, port);
+        Socket socket = new Socket();
+        socket.connect(new InetSocketAddress(host, port), CONNECT_TIMEOUT_MILLIS);
+        socket.setSoTimeout(30_000);
         PeerConnection peerConnection = new PeerConnection(socket, this.dispatcher);
         peerConnection.setState(ConnectionState.HANDSHAKING);
         HandshakePayload handshakePayload = new HandshakePayload(
@@ -184,6 +238,10 @@ public class PeerManager implements AutoCloseable {
         if (!running.getAndSet(false)) {
             return;
         }
+        if (heartbeatExecutor != null) {
+            heartbeatExecutor.shutdownNow();
+        }
+        saveActivePeers();
         try {
             if (serverSocket != null && !serverSocket.isClosed()) {
                 serverSocket.close();
@@ -194,6 +252,35 @@ public class PeerManager implements AutoCloseable {
             peer.close();
         }
         activePeers.clear();
+    }
+
+    public synchronized void saveActivePeers() {
+        if (persistencePath == null || activePeers.isEmpty()) {
+            return;
+        }
+        List<PeerRecord> records = new ArrayList<>();
+        for (Map.Entry<String, PeerConnection> entry : activePeers.entrySet()) {
+            PeerConnection conn = entry.getValue();
+            var info = conn.getRemotePeerInfo();
+            int port = (info != null && info.listenPort() > 0) ? info.listenPort() : conn.getRemotePort();
+            String host = conn.getRemoteHost();
+            if (port > 0 && port <= 65535) {
+                records.add(new PeerRecord(entry.getKey(), host, port, conn.getLastSeen()));
+            }
+        }
+        try {
+            PeerPersistence.savePeers(persistencePath, records);
+        } catch (IOException e) {
+            System.err.println("Không thể lưu danh bạ peers vào " + persistencePath + ": " + e.getMessage());
+        }
+    }
+
+    public void setPersistencePath(Path path) {
+        this.persistencePath = path;
+    }
+
+    public Path getPersistencePath() {
+        return this.persistencePath;
     }
 
     public void sendPing(PeerConnection peer){
@@ -265,5 +352,68 @@ public class PeerManager implements AutoCloseable {
 
     public Blockchain getBlockchain(){
         return this.blockchain;
+    }
+
+    public void addLogListener(Consumer<String> listener) {
+        if (listener != null) {
+            this.logListeners.add(listener);
+        }
+    }
+
+    public void log(String message) {
+        for (Consumer<String> listener : logListeners) {
+            try {
+                listener.accept(message);
+            } catch (Exception ignored) {}
+        }
+    }
+
+    public void addSeedNode(String host, int port) {
+        if (host != null && !host.isBlank() && port > 0 && port <= 65535) {
+            this.seedNodes.add(new InetSocketAddress(host, port));
+        }
+    }
+
+    public void setAutoDiscoveryEnabled(boolean enabled) {
+        this.autoDiscoveryEnabled = enabled;
+    }
+
+    public boolean isAutoDiscoveryEnabled() {
+        return this.autoDiscoveryEnabled;
+    }
+
+    public void discoverBootstrapPeers() {
+        Thread discoveryThread = new Thread(() -> {
+            try {
+                Thread.sleep(500);
+            } catch (InterruptedException ignored) {}
+
+            List<InetSocketAddress> targets = new ArrayList<>(seedNodes);
+
+            for (InetSocketAddress target : targets) {
+                if (!running.get()) break;
+                if (target.getPort() == actualPort && ("127.0.0.1".equals(target.getHostString()) || "localhost".equalsIgnoreCase(target.getHostString()))) {
+                    continue;
+                }
+                boolean alreadyConnected = activePeers.values().stream().anyMatch(p -> {
+                    var info = p.getRemotePeerInfo();
+                    return info != null && info.listenPort() == target.getPort();
+                });
+                if (alreadyConnected) continue;
+
+                Thread probeThread = new Thread(() -> {
+                    try {
+                        connectTo(target.getHostString(), target.getPort());
+                        log("Tự động kết nối thành công tới seed peer: " + target.getHostString() + ":" + target.getPort());
+                    } catch (Exception ignored) {
+                        // Seed node not up yet, which is completely expected
+                    }
+                }, "probe-" + target.getPort());
+                probeThread.setDaemon(true);
+                probeThread.start();
+            }
+        }, "peer-bootstrap-" + nodeId);
+        discoveryThread.setDaemon(true);
+        discoveryThread.start();
     }
 }

@@ -24,6 +24,7 @@ public record HandshakeAckPayload(
 
     public HandshakeAckPayload {
         Objects.requireNonNull(status, "status cannot be null");
+        Objects.requireNonNull(nodeId, "nodeId cannot be null");
         Objects.requireNonNull(latestBlockHash, "latestBlockHash cannot be null");
         message = message != null ? message : "";
         if (chainHeight < 0) {

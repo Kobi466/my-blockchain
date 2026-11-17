@@ -34,8 +34,8 @@ public class Block {
         if (index < 0) {
             throw new IllegalArgumentException("Block index cannot be negative");
         }
-        if (difficulty < 0) {
-            throw new IllegalArgumentException("Difficulty cannot be negative");
+        if (difficulty < 0 || difficulty > 64) {
+            throw new IllegalArgumentException("Difficulty must be between 0 and 64 (inclusive)");
         }
         this.index = index;
         this.timestamp = timestamp;

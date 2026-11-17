@@ -207,9 +207,18 @@ class BlockchainTest {
         Blockchain blockchain = new Blockchain(4);
         Mempool mempool = new Mempool();
 
-        Transaction tx1 = createSignedTx("Bob", 10L);
-        Transaction tx2 = createSignedTx("Charlie", 20L);
-        Transaction tx3 = createSignedTx("David", 30L);
+        Wallet sender = new Wallet();
+        // Đào 2 block cấp vốn 100 coin cho sender để các giao dịch có số dư hợp lệ
+        blockchain.minePendingTransactions(sender.getAddress(), mempool, 10);
+        blockchain.minePendingTransactions(sender.getAddress(), mempool, 10);
+        assertEquals(3, blockchain.getSize());
+
+        Transaction tx1 = new Transaction(sender.getAddress(), "Bob", 10L, sender.getPublicKeyHex());
+        tx1.sign(sender.getPrivateKey());
+        Transaction tx2 = new Transaction(sender.getAddress(), "Charlie", 20L, sender.getPublicKeyHex());
+        tx2.sign(sender.getPrivateKey());
+        Transaction tx3 = new Transaction(sender.getAddress(), "David", 30L, sender.getPublicKeyHex());
+        tx3.sign(sender.getPrivateKey());
 
         mempool.addTransaction(tx1);
         mempool.addTransaction(tx2);
@@ -222,7 +231,7 @@ class BlockchainTest {
         System.out.println("Mined Block #1 Hash: " + block1.getHash());
         System.out.println("Mempool size after block #1: " + mempool.size());
 
-        assertEquals(2, blockchain.getSize());
+        assertEquals(4, blockchain.getSize());
         assertEquals(3, block1.getTransactions().size());
         assertEquals(1, mempool.size(), "Mempool chỉ còn lại 1 giao dịch (tx3)");
         assertFalse(mempool.contains(tx1.getTxId()));
@@ -232,7 +241,7 @@ class BlockchainTest {
 
         // Đào tiếp block thứ 2 lấy nốt giao dịch còn lại
         Block block2 = blockchain.minePendingTransactions("Alice", mempool, 2);
-        assertEquals(3, blockchain.getSize());
+        assertEquals(5, blockchain.getSize());
         assertEquals(2, block2.getTransactions().size());
         assertEquals(0, mempool.size(), "Mempool phải hoàn toàn trống rỗng");
         assertTrue(blockchain.isChainValid());
@@ -432,5 +441,108 @@ class BlockchainTest {
         System.out.println("Added block with Coinbase at index 1. Is chain valid? " + blockchain.isChainValid());
         System.out.println("Wrong order block hash: " + blockchain.getLatestBlock().getHash());
         assertFalse(blockchain.isChainValid(), "Coinbase nằm ở index != 0 phải bị từ chối");
+    }
+
+    @Test
+    @DisplayName("Chống gian lận: Giao dịch trùng lặp trong cùng 1 Block bị từ chối")
+    void testDuplicateTransactionInSameBlockFailsValidation() {
+        Blockchain blockchain = new Blockchain(2);
+        Transaction tx = createSignedTx("Bob", 10L);
+
+        // Cố tình đưa 2 giao dịch giống hệt nhau vào cùng 1 block
+        blockchain.addBlock(List.of(tx, tx));
+        assertFalse(blockchain.isChainValid(), "Block chứa 2 giao dịch trùng lặp bắt buộc phải không hợp lệ");
+    }
+
+    @Test
+    @DisplayName("Chống Replay Attack: Giao dịch đã có trên chuỗi không được phép phát lại ở block sau")
+    void testReplayTransactionAcrossBlocksFailsValidation() {
+        Blockchain blockchain = new Blockchain(2);
+        Transaction tx = createSignedTx("Bob", 10L);
+
+        // Block 1 chứa tx
+        blockchain.addBlock(List.of(tx));
+        assertTrue(blockchain.isChainValid());
+        assertTrue(blockchain.isTransactionOnChain(tx.getTxId()));
+
+        // Block 2 cố tình đưa lại tx đó (Replay attack)
+        blockchain.addBlock(List.of(tx));
+        assertFalse(blockchain.isChainValid(), "Chuỗi chứa giao dịch bị replay ở block sau phải bị từ chối");
+    }
+
+    @Test
+    @DisplayName("Nakamoto Consensus: replaceChain từ chối chuỗi dài hơn nhưng có tổng khối lượng công việc (Chainwork) thấp hơn")
+    void testReplaceChainRejectsLongerChainWithLowerWork() {
+        long sharedGenesisTime = System.currentTimeMillis();
+        // Chuỗi chính: độ khó 4 (mỗi block đòi hỏi nhiều Proof of Work)
+        Blockchain canonicalChain = new Blockchain(4, sharedGenesisTime);
+        // Đào thêm 1 block độ khó 4 -> tổng size = 2 (tổng work = 2^4 + 2^4 = 32)
+        canonicalChain.addBlock(List.of(createSignedTx("Alice", 10L)));
+
+        // Chuỗi rẽ nhánh của kẻ tấn công: bắt đầu cùng Genesis nhưng độ khó 1
+        Blockchain attackerChain = new Blockchain(1, sharedGenesisTime);
+        // Đào 3 block độ khó 1 -> tổng size = 4 (tổng work = 2^1 + 2^1 + 2^1 + 2^1 = 8)
+        attackerChain.addBlock(List.of(createSignedTx("Bob", 10L)));
+        attackerChain.addBlock(List.of(createSignedTx("Bob", 10L)));
+        attackerChain.addBlock(List.of(createSignedTx("Bob", 10L)));
+
+        assertTrue(attackerChain.getSize() > canonicalChain.getSize(), "Chuỗi của attacker dài hơn về số block");
+        assertTrue(Blockchain.calculateChainwork(attackerChain.getChain()).compareTo(Blockchain.calculateChainwork(canonicalChain.getChain())) < 0,
+                "Chainwork của attacker phải thấp hơn chuỗi chính");
+
+        // Canonical chain phải từ chối thay thế bằng chuỗi attacker
+        assertFalse(canonicalChain.replaceChain(attackerChain.getChain()),
+                "Nakamoto Consensus phải từ chối chuỗi dài hơn nhưng ít công sức tính toán hơn");
+    }
+
+    @Test
+    @DisplayName("Genesis Block Determinism: Hai node khởi tạo độc lập phải có cùng timestamp, nonce và hash")
+    void testDeterministicGenesisBlockAcrossInstances() {
+        Blockchain nodeA = new Blockchain(2);
+        Blockchain nodeB = new Blockchain(2);
+
+        Block genesisA = nodeA.getLatestBlock();
+        Block genesisB = nodeB.getLatestBlock();
+
+        assertEquals(genesisA.getTimestamp(), genesisB.getTimestamp(), "Timestamp Genesis phải đồng nhất");
+        assertEquals(genesisA.getNonce(), genesisB.getNonce(), "Nonce Genesis phải đồng nhất");
+        assertEquals(genesisA.getHash(), genesisB.getHash(), "Hash Genesis phải hoàn toàn trùng khớp");
+    }
+
+    @Test
+    @DisplayName("Miner Solvency Guard: Duy trì running balance khi gom batch; loại bỏ giao dịch làm âm số dư")
+    void testMinerSolvencyGuardRejectsNegativeBalance() {
+        Blockchain blockchain = new Blockchain(2);
+        Mempool mempool = new Mempool();
+
+        Wallet alice = new Wallet();
+        // Alice đào 1 block để có 50 coin
+        blockchain.minePendingTransactions(alice.getAddress(), mempool, 10);
+        assertEquals(50L, blockchain.getBalance(alice.getAddress()));
+
+        // Alice tạo 2 giao dịch mỗi giao dịch 30 coin (tổng 60 > 50)
+        Transaction tx1 = new Transaction(alice.getAddress(), "Bob", 30L, alice.getPublicKeyHex());
+        tx1.sign(alice.getPrivateKey());
+        Transaction tx2 = new Transaction(alice.getAddress(), "Charlie", 30L, alice.getPublicKeyHex());
+        tx2.sign(alice.getPrivateKey());
+
+        mempool.addTransaction(tx1);
+        mempool.addTransaction(tx2);
+        assertEquals(2, mempool.size());
+
+        // Miner gom batch tối đa 10 giao dịch
+        Block minedBlock = blockchain.minePendingTransactions("MinerAddress", mempool, 10);
+
+        // Block chỉ được chứa Coinbase + tx1 (tx2 phải bị loại bỏ bởi Solvency Guard)
+        List<Transaction> blockTxs = minedBlock.getTransactions();
+        assertEquals(2, blockTxs.size(), "Block chỉ được chứa Coinbase và tx1");
+        assertTrue(blockTxs.get(0).isCoinbase());
+        assertEquals(tx1.getTxId(), blockTxs.get(1).getTxId());
+
+        // Số dư on-chain của Alice không bao giờ bị âm
+        assertEquals(20L, blockchain.getBalance(alice.getAddress()), "Alice còn lại 50 - 30 = 20 coin");
+        assertEquals(30L, blockchain.getBalance("Bob"), "Bob nhận được 30 coin");
+        assertEquals(0L, blockchain.getBalance("Charlie"), "Charlie không nhận được coin do tx2 bị drop");
+        assertEquals(0, mempool.size(), "Mempool đã dọn sạch batch");
     }
 }

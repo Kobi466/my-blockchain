@@ -119,4 +119,38 @@ class MempoolTest {
         assertTrue(mempool.contains(tx2.getTxId()));
         assertFalse(mempool.contains(tx3.getTxId()));
     }
+
+    @Test
+    @DisplayName("Theo dõi tiền chờ xuất: getPendingOutgoing tính tổng chính xác theo từng ví")
+    void testPendingOutgoingCalculation() {
+        Mempool mempool = new Mempool();
+        Wallet alice = new Wallet();
+        Wallet bob = new Wallet();
+
+        assertEquals(0L, mempool.getPendingOutgoing(alice.getAddress()));
+        assertEquals(0L, mempool.getPendingOutgoing(null));
+        assertEquals(0L, mempool.getPendingOutgoing(""));
+
+        // Alice tạo 2 giao dịch: 15 coin và 25 coin
+        Transaction txAlice1 = new Transaction(alice.getAddress(), "Receiver1", 15L, alice.getPublicKeyHex());
+        txAlice1.sign(alice.getPrivateKey());
+        Transaction txAlice2 = new Transaction(alice.getAddress(), "Receiver2", 25L, alice.getPublicKeyHex());
+        txAlice2.sign(alice.getPrivateKey());
+
+        // Bob tạo 1 giao dịch: 30 coin
+        Transaction txBob = new Transaction(bob.getAddress(), "Receiver3", 30L, bob.getPublicKeyHex());
+        txBob.sign(bob.getPrivateKey());
+
+        mempool.addTransaction(txAlice1);
+        mempool.addTransaction(txAlice2);
+        mempool.addTransaction(txBob);
+
+        assertEquals(40L, mempool.getPendingOutgoing(alice.getAddress()), "Alice phải có 15 + 25 = 40 coin chờ xuất");
+        assertEquals(30L, mempool.getPendingOutgoing(bob.getAddress()), "Bob phải có 30 coin chờ xuất");
+        assertEquals(0L, mempool.getPendingOutgoing("Charlie"), "Ví không có giao dịch trong mempool phải có 0 coin");
+
+        // Sau khi txAlice1 được đóng vào block và remove khỏi mempool
+        mempool.removeTransactions(List.of(txAlice1));
+        assertEquals(25L, mempool.getPendingOutgoing(alice.getAddress()), "Sau khi remove txAlice1, Alice còn 25 coin chờ xuất");
+    }
 }

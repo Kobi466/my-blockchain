@@ -12,6 +12,7 @@ import dev.myblockchain.network.message.Message;
 import dev.myblockchain.network.message.MessageSerializer;
 import dev.myblockchain.network.message.MessageType;
 import dev.myblockchain.network.message.payload.BlocksPayload;
+import dev.myblockchain.network.message.payload.GetBlocksPayload;
 import dev.myblockchain.network.protocol.MessageHandler;
 
 public class BlocksHandler implements  MessageHandler{
@@ -39,13 +40,27 @@ public class BlocksHandler implements  MessageHandler{
             }
             // noi tiep vao chuoi hien tai
             if (newBlocks.get(0).getIndex()==this.blockchain.getLatestBlock().getIndex()+1) {
+                int addedCount = 0;
                 for(Block block : newBlocks){
                     boolean added = this.blockchain.addMinedBlock(block);
                     if (added) {
                         this.mempool.removeTransactions(block.getTransactions());
+                        addedCount++;
                     } else {
                         System.err.println("Failed to append synced block #" + block.getIndex());
                         break;
+                    }
+                }
+                // Tiep tuc dong bo neu con block o peer (pagination)
+                if (addedCount > 0 && (newBlocks.size() >= 100 || (peer.getRemotePeerInfo() != null && this.blockchain.getSize() < peer.getRemotePeerInfo().chainHeight()))) {
+                    try {
+                        peer.send(new Message(
+                            MessageType.GET_BLOCKS,
+                            Message.generateRequestId(),
+                            MessageSerializer.serializePayload(new GetBlocksPayload(this.blockchain.getSize(), 100))
+                        ));
+                    } catch (IOException e) {
+                        System.err.println("Failed to request next batch of blocks: " + e.getMessage());
                     }
                 }
             } 

@@ -144,4 +144,11 @@ class BlockTest {
         assertTrue(block.getHash().startsWith("00"));
         assertEquals(block.getHash(), block.calculateHash());
     }
+
+    @Test
+    @DisplayName("Khởi tạo Block với difficulty không hợp lệ (>64 hoặc <0) phải ném IllegalArgumentException")
+    void testBlockDifficultyBoundaryLimits() {
+        assertThrows(IllegalArgumentException.class, () -> new Block(1, 1000L, "prev", List.of(), 0L, -1));
+        assertThrows(IllegalArgumentException.class, () -> new Block(1, 1000L, "prev", List.of(), 0L, 65));
+    }
 }

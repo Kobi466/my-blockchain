@@ -34,14 +34,17 @@ public class Mempool {
         if (tx == null) {
             throw new IllegalArgumentException("Transaction cannot be null");
         }
+        if (tx.isCoinbase()) {
+            return false;
+        }
         if(!tx.isSignatureValid()){
             return false;
         }
-        if (pool.size() >= maxCapacity) {
-            throw new IllegalStateException("Mempool is full."+" Current size: " + pool.size() + ", Max capacity: " + maxCapacity);
-        }
         if (pool.containsKey(tx.getTxId())) {
             return false; // Transaction already exists
+        }
+        if (pool.size() >= maxCapacity) {
+            throw new IllegalStateException("Mempool is full."+" Current size: " + pool.size() + ", Max capacity: " + maxCapacity);
         }
         pool.put(tx.getTxId(), tx);
         return true;
@@ -77,6 +80,22 @@ public class Mempool {
 
     public synchronized int size() {
         return pool.size();
+    }
+
+    /**
+     * Tính tổng số coin đang chờ xuất (outgoing) của một địa chỉ trong Mempool.
+     */
+    public synchronized long getPendingOutgoing(String address) {
+        if (address == null || address.isEmpty()) {
+            return 0L;
+        }
+        long pending = 0L;
+        for (Transaction tx : pool.values()) {
+            if (address.equals(tx.getFrom())) {
+                pending += tx.getAmount();
+            }
+        }
+        return pending;
     }
 
     public synchronized void clear() {
