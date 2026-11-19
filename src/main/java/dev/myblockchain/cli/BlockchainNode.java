@@ -86,6 +86,22 @@ public class BlockchainNode implements AutoCloseable {
         return this.peerManager.getPersistencePath();
     }
 
+    public void setEnableUpnp(boolean enabled) {
+        this.peerManager.setEnableUpnp(enabled);
+    }
+
+    public boolean isEnableUpnp() {
+        return this.peerManager.isEnableUpnp();
+    }
+
+    public void setPublicHost(String host) {
+        this.peerManager.setPublicHost(host);
+    }
+
+    public String getPublicHost() {
+        return this.peerManager.getPublicHost();
+    }
+
     public void saveActivePeers() {
         this.peerManager.saveActivePeers();
     }

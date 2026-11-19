@@ -37,17 +37,21 @@ public class PeersHandler implements MessageHandler{
                 if (info.port() <= 0 || info.port() > 65535) continue;
                 if (info.host() == null || info.host().isBlank()) continue;
                 if (info.nodeId().equals(peerManager.getNodeId())) continue;
-                if (("localhost".equals(info.host()) || "127.0.0.1".equals(info.host()))
+                if (("localhost".equalsIgnoreCase(info.host()) || "127.0.0.1".equals(info.host()))
                         && info.port() == peerManager.getActualPort()) {
                     continue;
                 }
+                peerManager.addKnownPeer(info.host(), info.port());
                 if (peerManager.getActivePeers().containsKey(info.nodeId())) {
+                    continue;
+                }
+                if (peerManager.getActivePeers().size() >= PeerManager.MAX_ACTIVE_PEERS) {
                     continue;
                 }
                 Thread connectThread = new Thread(()->{
                         try{
                             this.peerManager.connectTo(info.host(), info.port());
-                            System.out.println("Discovered and connecting to peer: " + info.nodeId() + "@" + info.host() + ":" + info.port());
+                            System.out.println("Partial Mesh: Discovered and connecting to peer: " + info.nodeId() + "@" + info.host() + ":" + info.port());
                         }catch(IOException e){
                             System.err.println("Could not connect to discovered peer " + info.nodeId() + ": " + e.getMessage());
                         }

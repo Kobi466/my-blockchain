@@ -6,9 +6,11 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
@@ -16,6 +18,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
 
 import dev.myblockchain.core.Block;
 import dev.myblockchain.core.Blockchain;
@@ -56,6 +59,7 @@ public class PeerManager implements AutoCloseable {
     private ServerSocket serverSocket;
     private int actualPort;
     private final Map<String, PeerConnection> activePeers = new ConcurrentHashMap<>();
+    private final Set<InetSocketAddress> knownPeers = ConcurrentHashMap.newKeySet();    
     private final AtomicBoolean running = new AtomicBoolean(false);
     private Thread serverThread;
     private ScheduledExecutorService heartbeatExecutor;
@@ -63,8 +67,12 @@ public class PeerManager implements AutoCloseable {
     private final List<Consumer<String>> logListeners = new CopyOnWriteArrayList<>();
     private boolean autoDiscoveryEnabled = false;
     private Path persistencePath;
+    private boolean enableUpnp = false;
+    private String publicHost = null;
+    private dev.myblockchain.network.nat.UpnpManager upnpManager;
 
     private static final int CONNECT_TIMEOUT_MILLIS = 5_000;
+    public static final int MAX_ACTIVE_PEERS = 8;
 
     public PeerManager(String nodeId, int requestedPort, Blockchain blockchain, Mempool mempool) {
         this.nodeId = Objects.requireNonNull(nodeId, "nodeId cannot be null");
@@ -116,6 +124,18 @@ public class PeerManager implements AutoCloseable {
         this.actualPort = serverSocket.getLocalPort();
         this.running.set(true);
 
+        if (enableUpnp && this.publicHost == null) {
+            try {
+                this.upnpManager = new dev.myblockchain.network.nat.UpnpManager();
+                this.publicHost = upnpManager.openPort(actualPort);
+                if (this.publicHost != null) {
+                    log("UPnP đã mở cổng thành công: " + this.publicHost + ":" + actualPort);
+                }
+            } catch (Exception e) {
+                System.err.println("[UPnP] Lỗi mở cổng: " + e.getMessage());
+            }
+        }
+
         this.serverThread = new Thread(this::acceptLoop);
         this.serverThread.setDaemon(true);
         this.serverThread.start();
@@ -130,12 +150,13 @@ public class PeerManager implements AutoCloseable {
         this.heartbeatExecutor.scheduleAtFixedRate(() -> {
             if (running.get()) {
                 pingAllPeers();
-                if (activePeers.isEmpty() && !seedNodes.isEmpty()) {
-                    discoverBootstrapPeers();
-                } else if (!activePeers.isEmpty()) {
-                    saveActivePeers();
-                }
+            if (activePeers.size() < MAX_ACTIVE_PEERS) {
+                tryConnectMorePeers();
             }
+            if (!activePeers.isEmpty()) {
+                saveActivePeers();
+            }
+        }
         }, 10, 10, TimeUnit.SECONDS);
 
         if (persistencePath != null) {
@@ -181,6 +202,7 @@ public class PeerManager implements AutoCloseable {
         peerConnection.setState(ConnectionState.HANDSHAKING);
         HandshakePayload handshakePayload = new HandshakePayload(
                 this.nodeId,
+                this.publicHost,
                 this.actualPort,
                 blockchain.getSize(),
                 blockchain.getLatestBlock().getHash()
@@ -240,6 +262,12 @@ public class PeerManager implements AutoCloseable {
         }
         if (heartbeatExecutor != null) {
             heartbeatExecutor.shutdownNow();
+        }
+        if (upnpManager != null) {
+            try {
+                upnpManager.close();
+            } catch (Exception ignored) {}
+            upnpManager = null;
         }
         saveActivePeers();
         try {
@@ -415,5 +443,59 @@ public class PeerManager implements AutoCloseable {
         }, "peer-bootstrap-" + nodeId);
         discoveryThread.setDaemon(true);
         discoveryThread.start();
+    }
+
+    public void tryConnectMorePeers(){
+        if (this.activePeers.size()>=MAX_ACTIVE_PEERS||!running.get()) {
+            return;
+        }
+        List<InetSocketAddress> candidates = knownPeers.stream()
+            .filter(target -> activePeers.values().stream().noneMatch(p -> {
+                var info = p.getRemotePeerInfo();
+                return info != null && info.listenPort() == target.getPort();
+            }))
+            .collect(Collectors.toList());
+
+        if (candidates.isEmpty()) return;
+        Collections.shuffle(candidates);
+        InetSocketAddress chosen = candidates.get(0);
+    
+        Thread t = new Thread(() -> {
+            try {
+                connectTo(chosen.getHostString(), chosen.getPort());
+            } catch (Exception ignored) {
+                
+            }
+        }, "partial-connect-" + chosen.getPort());
+        t.setDaemon(true);
+        t.start();
+    }
+
+    public void addKnownPeer(String host, int port) {
+        if (host != null && !host.isBlank() && port > 0 && port <= 65535) {
+            if (!("localhost".equalsIgnoreCase(host) || "127.0.0.1".equals(host)) || port != actualPort) {
+                knownPeers.add(new InetSocketAddress(host, port));
+            }
+        }
+    }
+
+    public Set<InetSocketAddress> getKnownPeers() {
+        return Collections.unmodifiableSet(knownPeers);
+    }
+
+    public void setEnableUpnp(boolean enableUpnp) {
+        this.enableUpnp = enableUpnp;
+    }
+
+    public boolean isEnableUpnp() {
+        return this.enableUpnp;
+    }
+
+    public void setPublicHost(String publicHost) {
+        this.publicHost = publicHost;
+    }
+
+    public String getPublicHost() {
+        return this.publicHost;
     }
 }

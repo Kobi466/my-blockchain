@@ -38,9 +38,14 @@ public class GetPeersHandler implements MessageHandler{
                 continue;
             }
             if (conn.getRemotePeerInfo()!=null) {
-                String host = conn.getHost();
+                String host = conn.getRemotePeerInfo().publicHost();
+                if (host == null || host.isBlank()) {
+                    host = conn.getHost();
+                }
                 int port = conn.getRemotePeerInfo().listenPort();
-                peerList.add(new PeerInfo(peerId, host, port));
+                if (host != null && !host.isBlank() && port > 0) {
+                    peerList.add(new PeerInfo(peerId, host, port));
+                }
             }
         }
         PeersPayload payload = new PeersPayload(peerList);

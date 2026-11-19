@@ -59,6 +59,20 @@ public class HandShakeHandler implements MessageHandler {
                 return;
             }
 
+            if (payload.listenPort() > 0) {
+                String hostToRemember = (payload.publicHost() != null && !payload.publicHost().isBlank())
+                        ? payload.publicHost()
+                        : peer.getRemoteHost();
+                peerManager.addKnownPeer(hostToRemember, payload.listenPort());
+            }
+
+            if (peerManager.getActivePeers().size() >= PeerManager.MAX_ACTIVE_PEERS) {
+                System.out.println("Rejecting incoming connection from " + payload.nodeId() + ": max active peers reached.");
+                sendAck(peer, message.getRequestId(), HandshakeAckPayload.STATUS_REJECTED, "Max active peers reached");
+                peer.close();
+                return;
+            }
+
             peer.setRemotePeerInfo(payload);
             peer.setState(ConnectionState.ACTIVE);
             peerManager.registerActivePeer(payload.nodeId(), peer);
@@ -82,9 +96,13 @@ public class HandShakeHandler implements MessageHandler {
             HandshakeAckPayload payloadAck = MessageSerializer.deserializePayload(message.getPayload(), HandshakeAckPayload.class);
             if (payloadAck.isSuccess()){
                 peer.setState(ConnectionState.ACTIVE);
+                int remoteListenPort = peer.getRemotePeerInfo() != null ? peer.getRemotePeerInfo().listenPort() : 0;
+                if (remoteListenPort > 0) {
+                    peerManager.addKnownPeer(peer.getRemoteHost(), remoteListenPort);
+                }
                 HandshakePayload peerInfo = new HandshakePayload(
                     payloadAck.nodeId(),
-                    peer.getRemotePeerInfo() != null ? peer.getRemotePeerInfo().listenPort() : 0,
+                    remoteListenPort,
                     payloadAck.chainHeight(),
                     payloadAck.latestBlockHash()
                 );

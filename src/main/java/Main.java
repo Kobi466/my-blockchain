@@ -10,6 +10,8 @@ public class Main {
         String seedPeer = null;
         boolean useGui = false;
         boolean isBootstrap = false;
+        boolean enableUpnp = false;
+        String externalHost = null;
 
         for (int i = 0; i < args.length; i++) {
             String arg = args[i];
@@ -33,6 +35,12 @@ public class Main {
                 seedPeer = arg.substring(7);
             } else if (arg.equals("--peer")) {
                 if (i + 1 < args.length) seedPeer = args[++i];
+            } else if (arg.startsWith("--external-host=")) {
+                externalHost = arg.substring(16);
+            } else if (arg.equals("--external-host")) {
+                if (i + 1 < args.length) externalHost = args[++i];
+            } else if (arg.equals("--upnp")) {
+                enableUpnp = true;
             } else if (arg.equals("--gui") || arg.equals("-g")) {
                 useGui = true;
             } else if (arg.equals("--bootstrap") || arg.equals("--seed") || arg.equals("-b")) {
@@ -45,6 +53,8 @@ public class Main {
                 System.out.println("  --node-id, -id <tên>     Định danh của node (mặc định: node-<port>)");
                 System.out.println("  --difficulty, -d <số>    Độ khó PoW ban đầu (mặc định: 2)");
                 System.out.println("  --peer <host:port>       Địa chỉ Peer ban đầu để kết nối (tùy chọn)");
+                System.out.println("  --upnp                   Tự động mở cổng trên Router Wi-Fi qua UPnP");
+                System.out.println("  --external-host <host>   Địa chỉ IP công khai hoặc domain (cho VPS / ngrok)");
                 return;
             }
         }
@@ -55,6 +65,12 @@ public class Main {
 
         try {
             BlockchainNode node = new BlockchainNode(nodeId, port, difficulty);
+            if (enableUpnp) {
+                node.setEnableUpnp(true);
+            }
+            if (externalHost != null && !externalHost.isBlank()) {
+                node.setPublicHost(externalHost);
+            }
 
             if (seedPeer != null && !seedPeer.isBlank()) {
                 String[] parts = seedPeer.split(":");
