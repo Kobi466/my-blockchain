@@ -86,12 +86,16 @@ public class BlockchainNode implements AutoCloseable {
         return this.peerManager.getPersistencePath();
     }
 
-    public void setEnableUpnp(boolean enabled) {
-        this.peerManager.setEnableUpnp(enabled);
+    public void setEnableLanDiscovery(boolean enabled) {
+        this.peerManager.setEnableLanDiscovery(enabled);
     }
 
-    public boolean isEnableUpnp() {
-        return this.peerManager.isEnableUpnp();
+    public boolean isEnableLanDiscovery() {
+        return this.peerManager.isEnableLanDiscovery();
+    }
+
+    public void setLanDiscoveryPort(int port) {
+        this.peerManager.setLanDiscoveryPort(port);
     }
 
     public void setPublicHost(String host) {

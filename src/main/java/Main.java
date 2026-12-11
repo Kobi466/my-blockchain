@@ -1,16 +1,20 @@
+import java.util.UUID;
+
 import dev.myblockchain.cli.BlockchainNode;
 import dev.myblockchain.cli.NodeCli;
 import dev.myblockchain.gui.BlockchainGui;
 
 public class Main {
+    private static final int DEFAULT_CLI_DIFFICULTY = 6; // 6 số 0 hex (~16.7 triệu hash/block); chỉnh số này hoặc dùng -d <số>
+
     public static void main(String[] args) {
         int port = 8000;
         String nodeId = null;
-        int difficulty = 20; // Độ khó mặc định thân thiện để đào thử trên CLI
+        int difficulty = DEFAULT_CLI_DIFFICULTY;
         String seedPeer = null;
         boolean useGui = false;
         boolean isBootstrap = false;
-        boolean enableUpnp = false;
+        boolean enableLanDiscovery = true; // Mặc định tự động tìm kiếm Node trong mạng LAN (UDP Multicast)
         String externalHost = null;
 
         for (int i = 0; i < args.length; i++) {
@@ -39,8 +43,10 @@ public class Main {
                 externalHost = arg.substring(16);
             } else if (arg.equals("--external-host")) {
                 if (i + 1 < args.length) externalHost = args[++i];
-            } else if (arg.equals("--upnp")) {
-                enableUpnp = true;
+            } else if (arg.equals("--lan")) {
+                enableLanDiscovery = true;
+            } else if (arg.equals("--no-lan")) {
+                enableLanDiscovery = false;
             } else if (arg.equals("--gui") || arg.equals("-g")) {
                 useGui = true;
             } else if (arg.equals("--bootstrap") || arg.equals("--seed") || arg.equals("-b")) {
@@ -50,24 +56,23 @@ public class Main {
                 System.out.println("  --gui, -g                Mở giao diện đồ họa Java Swing");
                 System.out.println("  --bootstrap, -b          Chạy chế độ Bootstrap Seed Node (trung tâm điều phối danh bạ)");
                 System.out.println("  --port, -p <cổng>        Cổng P2P lắng nghe (mặc định: 8000)");
-                System.out.println("  --node-id, -id <tên>     Định danh của node (mặc định: node-<port>)");
-                System.out.println("  --difficulty, -d <số>    Độ khó PoW ban đầu (mặc định: 2)");
-                System.out.println("  --peer <host:port>       Địa chỉ Peer ban đầu để kết nối (tùy chọn)");
-                System.out.println("  --upnp                   Tự động mở cổng trên Router Wi-Fi qua UPnP");
-                System.out.println("  --external-host <host>   Địa chỉ IP công khai hoặc domain (cho VPS / ngrok)");
+                System.out.println("  --node-id, -id <tên>     Định danh của node (mặc định: node-<port>-<id>)");
+                System.out.println("  --difficulty, -d <số>    Độ khó PoW ban đầu (mặc định: " + DEFAULT_CLI_DIFFICULTY + ")");
+                System.out.println("  --peer <host:port>       Địa chỉ Peer/Seed ban đầu để kết nối (tùy chọn)");
+                System.out.println("  --no-lan                 Tắt tự động tìm kiếm Node trong mạng LAN (mặc định: bật)");
+                System.out.println("  --external-host <host>   Địa chỉ IP quảng bá thủ công (mặc định tự nhận IP LAN)");
                 return;
             }
         }
 
         if (nodeId == null || nodeId.isBlank()) {
-            nodeId = isBootstrap ? "seed-bootstrap" : "node-" + port;
+            String suffix = UUID.randomUUID().toString().substring(0, 4);
+            nodeId = isBootstrap ? "seed-bootstrap" : "node-" + port + "-" + suffix;
         }
 
         try {
             BlockchainNode node = new BlockchainNode(nodeId, port, difficulty);
-            if (enableUpnp) {
-                node.setEnableUpnp(true);
-            }
+            node.setEnableLanDiscovery(enableLanDiscovery);
             if (externalHost != null && !externalHost.isBlank()) {
                 node.setPublicHost(externalHost);
             }
@@ -77,8 +82,8 @@ public class Main {
                 String peerHost = parts[0];
                 int peerPort = parts.length > 1 ? Integer.parseInt(parts[1]) : 8000;
                 node.addSeedNode(peerHost, peerPort);
-            } else if (!isBootstrap && port != 8000) {
-                // Mặc định kết nối tới Bootstrap Seed Node chuẩn (:8000)
+            } else if (!isBootstrap && !enableLanDiscovery && port != 8000) {
+                // Dự phòng khi tắt LAN Discovery: kết nối tới Bootstrap Seed Node local (:8000)
                 node.addSeedNode("127.0.0.1", 8000);
             }
 

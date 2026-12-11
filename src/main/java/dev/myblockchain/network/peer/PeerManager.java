@@ -26,6 +26,7 @@ import dev.myblockchain.core.Mempool;
 import dev.myblockchain.core.Transaction;
 import dev.myblockchain.network.connection.ConnectionState;
 import dev.myblockchain.network.connection.PeerConnection;
+import dev.myblockchain.network.lan.LanDiscovery;
 import dev.myblockchain.network.message.Message;
 import dev.myblockchain.network.message.MessageSerializer;
 import dev.myblockchain.network.message.MessageType;
@@ -67,9 +68,12 @@ public class PeerManager implements AutoCloseable {
     private final List<Consumer<String>> logListeners = new CopyOnWriteArrayList<>();
     private boolean autoDiscoveryEnabled = false;
     private Path persistencePath;
-    private boolean enableUpnp = false;
+    private boolean enableLanDiscovery = false;
+    private int lanDiscoveryPort = LanDiscovery.DEFAULT_DISCOVERY_PORT;
+    private long lanAnnounceIntervalMs = LanDiscovery.DEFAULT_ANNOUNCE_INTERVAL_MS;
     private String publicHost = null;
-    private dev.myblockchain.network.nat.UpnpManager upnpManager;
+    private LanDiscovery lanDiscovery;
+    private final Set<String> inFlightLanPeers = ConcurrentHashMap.newKeySet();
 
     private static final int CONNECT_TIMEOUT_MILLIS = 5_000;
     public static final int MAX_ACTIVE_PEERS = 8;
@@ -124,15 +128,11 @@ public class PeerManager implements AutoCloseable {
         this.actualPort = serverSocket.getLocalPort();
         this.running.set(true);
 
-        if (enableUpnp && this.publicHost == null) {
-            try {
-                this.upnpManager = new dev.myblockchain.network.nat.UpnpManager();
-                this.publicHost = upnpManager.openPort(actualPort);
-                if (this.publicHost != null) {
-                    log("UPnP đã mở cổng thành công: " + this.publicHost + ":" + actualPort);
-                }
-            } catch (Exception e) {
-                System.err.println("[UPnP] Lỗi mở cổng: " + e.getMessage());
+        if (enableLanDiscovery && this.publicHost == null) {
+            String detectedIp = LanDiscovery.detectLocalLanIp();
+            if (detectedIp != null) {
+                this.publicHost = detectedIp;
+                log("[LAN] Tự động nhận diện địa chỉ IP LAN: " + this.publicHost + ":" + actualPort);
             }
         }
 
@@ -140,6 +140,26 @@ public class PeerManager implements AutoCloseable {
         this.serverThread.setDaemon(true);
         this.serverThread.start();
         System.out.println("P2P Node [" + nodeId + "] listening on port " + actualPort);
+
+        if (enableLanDiscovery) {
+            try {
+                String genesisHash = blockchain.getChain().get(0).getHash();
+                this.lanDiscovery = new LanDiscovery(
+                        this.nodeId,
+                        this.actualPort,
+                        genesisHash,
+                        this.lanDiscoveryPort,
+                        this.lanAnnounceIntervalMs,
+                        this::handleLanPeerDiscovered,
+                        () -> running.get() && activePeers.size() < MAX_ACTIVE_PEERS
+                );
+                this.lanDiscovery.start();
+                log("[LAN] Đã bật tự động tìm kiếm Node trong mạng LAN (UDP Multicast "
+                        + LanDiscovery.MULTICAST_GROUP + ":" + this.lanDiscoveryPort + ")");
+            } catch (IOException e) {
+                System.err.println("[LAN] Không thể khởi động LAN Discovery: " + e.getMessage());
+            }
+        }
 
         //Ping pong 10s 1 lan giu ket noi socket va phat hien peer chet va xoa no
         this.heartbeatExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -162,7 +182,7 @@ public class PeerManager implements AutoCloseable {
         if (persistencePath != null) {
             List<PeerRecord> saved = PeerPersistence.loadPeers(persistencePath);
             for (PeerRecord r : saved) {
-                if (r.port() != actualPort) {
+                if (!isSelfAddress(r.host(), r.port())) {
                     addSeedNode(r.host(), r.port());
                 }
             }
@@ -263,12 +283,13 @@ public class PeerManager implements AutoCloseable {
         if (heartbeatExecutor != null) {
             heartbeatExecutor.shutdownNow();
         }
-        if (upnpManager != null) {
+        if (lanDiscovery != null) {
             try {
-                upnpManager.close();
+                lanDiscovery.close();
             } catch (Exception ignored) {}
-            upnpManager = null;
+            lanDiscovery = null;
         }
+        inFlightLanPeers.clear();
         saveActivePeers();
         try {
             if (serverSocket != null && !serverSocket.isClosed()) {
@@ -420,14 +441,12 @@ public class PeerManager implements AutoCloseable {
 
             for (InetSocketAddress target : targets) {
                 if (!running.get()) break;
-                if (target.getPort() == actualPort && ("127.0.0.1".equals(target.getHostString()) || "localhost".equalsIgnoreCase(target.getHostString()))) {
+                if (isSelfAddress(target.getHostString(), target.getPort())) {
                     continue;
                 }
-                boolean alreadyConnected = activePeers.values().stream().anyMatch(p -> {
-                    var info = p.getRemotePeerInfo();
-                    return info != null && info.listenPort() == target.getPort();
-                });
-                if (alreadyConnected) continue;
+                if (isAlreadyConnected(target.getHostString(), target.getPort())) {
+                    continue;
+                }
 
                 Thread probeThread = new Thread(() -> {
                     try {
@@ -450,10 +469,8 @@ public class PeerManager implements AutoCloseable {
             return;
         }
         List<InetSocketAddress> candidates = knownPeers.stream()
-            .filter(target -> activePeers.values().stream().noneMatch(p -> {
-                var info = p.getRemotePeerInfo();
-                return info != null && info.listenPort() == target.getPort();
-            }))
+            .filter(target -> !isSelfAddress(target.getHostString(), target.getPort()))
+            .filter(target -> !isAlreadyConnected(target.getHostString(), target.getPort()))
             .collect(Collectors.toList());
 
         if (candidates.isEmpty()) return;
@@ -471,9 +488,85 @@ public class PeerManager implements AutoCloseable {
         t.start();
     }
 
+    private void handleLanPeerDiscovered(LanDiscovery.DiscoveredPeer peer) {
+        if (!running.get() || peer == null) {
+            return;
+        }
+        if (peer.nodeId().equals(this.nodeId) || isSelfAddress(peer.host(), peer.tcpPort())) {
+            return;
+        }
+        addKnownPeer(peer.host(), peer.tcpPort());
+
+        if (activePeers.size() >= MAX_ACTIVE_PEERS
+                || activePeers.containsKey(peer.nodeId())
+                || isAlreadyConnected(peer.host(), peer.tcpPort())) {
+            return;
+        }
+
+        // Quy tắc tie-breaking: chỉ node có nodeId nhỏ hơn theo thứ tự từ điển mới chủ động gọi connectTo()
+        // để tránh 2 node nối trùng 2 chiều cùng lúc.
+        if (this.nodeId.compareTo(peer.nodeId()) >= 0) {
+            return;
+        }
+
+        if (!inFlightLanPeers.add(peer.nodeId())) {
+            return;
+        }
+
+        Thread connectThread = new Thread(() -> {
+            try {
+                connectTo(peer.host(), peer.tcpPort());
+                log("[LAN] Tự động kết nối tới Node phát hiện qua LAN: "
+                        + peer.nodeId() + "@" + peer.host() + ":" + peer.tcpPort());
+            } catch (IOException e) {
+                System.err.println("[LAN] Không thể kết nối tới "
+                        + peer.nodeId() + "@" + peer.host() + ":" + peer.tcpPort() + ": " + e.getMessage());
+            } finally {
+                inFlightLanPeers.remove(peer.nodeId());
+            }
+        }, "lan-connect-" + peer.nodeId());
+        connectThread.setDaemon(true);
+        connectThread.start();
+    }
+
+    public boolean isSelfAddress(String host, int port) {
+        if (port != this.actualPort || host == null) {
+            return false;
+        }
+        String normalized = normalizeHost(host);
+        if ("127.0.0.1".equals(normalized) || "localhost".equals(normalized) || "::1".equals(normalized)) {
+            return true;
+        }
+        return this.publicHost != null && normalizeHost(this.publicHost).equals(normalized);
+    }
+
+    public boolean isAlreadyConnected(String host, int port) {
+        if (host == null || port <= 0) {
+            return false;
+        }
+        String targetHost = normalizeHost(host);
+        return activePeers.values().stream().anyMatch(p -> {
+            var info = p.getRemotePeerInfo();
+            int remotePort = (info != null && info.listenPort() > 0) ? info.listenPort() : p.getRemotePort();
+            if (remotePort != port) {
+                return false;
+            }
+            String remoteHost = normalizeHost(p.getRemoteHost());
+            String advertisedHost = (info != null && info.publicHost() != null && !info.publicHost().isBlank())
+                    ? normalizeHost(info.publicHost())
+                    : null;
+            return targetHost.equals(remoteHost) || (advertisedHost != null && targetHost.equals(advertisedHost));
+        });
+    }
+
+    private static String normalizeHost(String host) {
+        String trimmed = host.trim().toLowerCase();
+        return "localhost".equals(trimmed) ? "127.0.0.1" : trimmed;
+    }
+
     public void addKnownPeer(String host, int port) {
         if (host != null && !host.isBlank() && port > 0 && port <= 65535) {
-            if (!("localhost".equalsIgnoreCase(host) || "127.0.0.1".equals(host)) || port != actualPort) {
+            if (!isSelfAddress(host, port)) {
                 knownPeers.add(new InetSocketAddress(host, port));
             }
         }
@@ -483,12 +576,24 @@ public class PeerManager implements AutoCloseable {
         return Collections.unmodifiableSet(knownPeers);
     }
 
-    public void setEnableUpnp(boolean enableUpnp) {
-        this.enableUpnp = enableUpnp;
+    public void setEnableLanDiscovery(boolean enableLanDiscovery) {
+        this.enableLanDiscovery = enableLanDiscovery;
     }
 
-    public boolean isEnableUpnp() {
-        return this.enableUpnp;
+    public boolean isEnableLanDiscovery() {
+        return this.enableLanDiscovery;
+    }
+
+    public void setLanDiscoveryPort(int lanDiscoveryPort) {
+        this.lanDiscoveryPort = lanDiscoveryPort;
+    }
+
+    public int getLanDiscoveryPort() {
+        return this.lanDiscoveryPort;
+    }
+
+    public void setLanAnnounceIntervalMs(long lanAnnounceIntervalMs) {
+        this.lanAnnounceIntervalMs = lanAnnounceIntervalMs;
     }
 
     public void setPublicHost(String publicHost) {
