@@ -1655,6 +1655,9 @@ public class BlockchainGui extends JFrame {
         if (animatedLogo != null) {
             animatedLogo.stop();
         }
+        if (node != null) {
+            node.close();
+        }
         super.dispose();
     }
 

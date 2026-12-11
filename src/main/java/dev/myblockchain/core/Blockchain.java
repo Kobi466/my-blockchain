@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Consumer;
 
 public class Blockchain {
     public static final int DEFAULT_DIFFICULTY = 5;
@@ -20,6 +21,7 @@ public class Blockchain {
     private final int difficulty;
     private final List<Block> chain;
     private final Set<String> chainTxIds = new HashSet<>();
+    private volatile Consumer<List<Block>> onChainChanged;
 
     public Blockchain() {
         this(DEFAULT_DIFFICULTY);
@@ -42,6 +44,21 @@ public class Blockchain {
 
     private Block createGenesisBlock(long timestamp) {
         return new Block(0, timestamp, "0", Collections.emptyList(), 0L, this.difficulty);
+    }
+
+    public void setOnChainChanged(Consumer<List<Block>> listener) {
+        this.onChainChanged = listener;
+    }
+
+    private void notifyChainChanged() {
+        Consumer<List<Block>> listener = this.onChainChanged;
+        if (listener != null) {
+            try {
+                listener.accept(new ArrayList<>(this.chain));
+            } catch (Exception e) {
+                System.err.println("[Blockchain] Lỗi khi chạy callback onChainChanged: " + e.getMessage());
+            }
+        }
     }
 
     public synchronized Block getLatestBlock() {
@@ -139,6 +156,7 @@ public class Blockchain {
             }
         }
         mempool.removeTransactions(pendingBatch);
+        notifyChainChanged();
         return newBlock;
     }
 
@@ -162,6 +180,7 @@ public class Blockchain {
                 }
             }
         }
+        notifyChainChanged();
     }
 
     /**
@@ -234,6 +253,7 @@ public class Blockchain {
                 this.chainTxIds.add(tx.getTxId());
             }
         }
+        notifyChainChanged();
         return true;
     }
 
@@ -369,6 +389,7 @@ public class Blockchain {
                 }
             }
         }
+        notifyChainChanged();
         return true;
     }
 

@@ -6,8 +6,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 
 import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
@@ -24,16 +26,28 @@ public class PeerPersistence {
     private PeerPersistence() {}
 
     /**
-     * Lưu danh sách các PeerRecord vào tệp tin chỉ định.
+     * Lưu danh sách các PeerRecord vào tệp tin chỉ định bằng cơ chế ghi nguyên tử (atomic write)
+     * để tránh hỏng file JSON nếu tiến trình bị dừng đột ngột giữa chừng.
      */
     public static void savePeers(Path filePath, Collection<PeerRecord> peers) throws IOException {
         if (filePath == null || peers == null) {
             return;
         }
-        if (filePath.getParent() != null) {
-            Files.createDirectories(filePath.getParent());
+        Path parent = filePath.toAbsolutePath().getParent();
+        if (parent != null) {
+            Files.createDirectories(parent);
         }
-        MAPPER.writeValue(filePath.toFile(), peers);
+        Path tmpFile = filePath.resolveSibling(filePath.getFileName().toString() + ".tmp");
+        try {
+            MAPPER.writeValue(tmpFile.toFile(), peers);
+            try {
+                Files.move(tmpFile, filePath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(tmpFile, filePath, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(tmpFile);
+        }
     }
 
     /**

@@ -1,7 +1,8 @@
-import java.util.UUID;
+import java.nio.file.Path;
 
 import dev.myblockchain.cli.BlockchainNode;
 import dev.myblockchain.cli.NodeCli;
+import dev.myblockchain.cli.NodeStorage;
 import dev.myblockchain.gui.BlockchainGui;
 
 public class Main {
@@ -16,6 +17,7 @@ public class Main {
         boolean isBootstrap = false;
         boolean enableLanDiscovery = true; // Mặc định tự động tìm kiếm Node trong mạng LAN (UDP Multicast)
         String externalHost = null;
+        String dataDirArg = null;
 
         for (int i = 0; i < args.length; i++) {
             String arg = args[i];
@@ -43,6 +45,10 @@ public class Main {
                 externalHost = arg.substring(16);
             } else if (arg.equals("--external-host")) {
                 if (i + 1 < args.length) externalHost = args[++i];
+            } else if (arg.startsWith("--data-dir=")) {
+                dataDirArg = arg.substring(11);
+            } else if (arg.equals("--data-dir")) {
+                if (i + 1 < args.length) dataDirArg = args[++i];
             } else if (arg.equals("--lan")) {
                 enableLanDiscovery = true;
             } else if (arg.equals("--no-lan")) {
@@ -61,17 +67,25 @@ public class Main {
                 System.out.println("  --peer <host:port>       Địa chỉ Peer/Seed ban đầu để kết nối (tùy chọn)");
                 System.out.println("  --no-lan                 Tắt tự động tìm kiếm Node trong mạng LAN (mặc định: bật)");
                 System.out.println("  --external-host <host>   Địa chỉ IP quảng bá thủ công (mặc định tự nhận IP LAN)");
+                System.out.println("  --data-dir <thư-mục>     Thư mục lưu bền vững ví/chuỗi/peers (mặc định: data/node-<port>)");
                 return;
             }
         }
 
-        if (nodeId == null || nodeId.isBlank()) {
-            String suffix = UUID.randomUUID().toString().substring(0, 4);
-            nodeId = isBootstrap ? "seed-bootstrap" : "node-" + port + "-" + suffix;
-        }
-
         try {
-            BlockchainNode node = new BlockchainNode(nodeId, port, difficulty);
+            Path dataDir = (dataDirArg != null && !dataDirArg.isBlank())
+                    ? Path.of(dataDirArg)
+                    : Path.of("data", isBootstrap ? "seed-bootstrap" : "node-" + port);
+
+            if (nodeId == null || nodeId.isBlank()) {
+                nodeId = NodeStorage.loadOrCreateNodeId(
+                        dataDir,
+                        isBootstrap ? "seed-bootstrap" : "node-" + port,
+                        isBootstrap
+                );
+            }
+
+            BlockchainNode node = new BlockchainNode(nodeId, port, difficulty, dataDir);
             node.setEnableLanDiscovery(enableLanDiscovery);
             if (externalHost != null && !externalHost.isBlank()) {
                 node.setPublicHost(externalHost);

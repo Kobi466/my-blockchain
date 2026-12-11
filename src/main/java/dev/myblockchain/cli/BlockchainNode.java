@@ -31,18 +31,77 @@ public class BlockchainNode implements AutoCloseable {
     private final Blockchain blockchain;
     private final Mempool mempool;
     private final PeerManager peerManager;
-    private Wallet activeWallet;
+    private final NodeStorage storage;
+    private volatile Wallet activeWallet;
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final List<Consumer<String>> logListeners = new CopyOnWriteArrayList<>();
 
     public BlockchainNode(String nodeId, int port, int difficulty) {
+        this(nodeId, port, difficulty, null);
+    }
+
+    public BlockchainNode(String nodeId, int port, int difficulty, Path dataDir) {
         this.nodeId = Objects.requireNonNull(nodeId, "nodeId cannot be null");
         this.port = port;
         this.blockchain = new Blockchain(difficulty);
         this.mempool = new Mempool();
         this.peerManager = new PeerManager(this.nodeId, this.port, this.blockchain, this.mempool);
         this.peerManager.addLogListener(this::log);
-        this.activeWallet = new Wallet(); // Mặc định sinh ví ban đầu cho Node
+
+        if (dataDir != null) {
+            this.storage = new NodeStorage(dataDir);
+            this.peerManager.setPersistencePath(this.storage.getPeersPath());
+            this.activeWallet = this.storage.loadWallet().orElseGet(() -> {
+                Wallet created = new Wallet();
+                persistWalletQuietly(created);
+                return created;
+            });
+            restoreChainFromStorage();
+            this.blockchain.setOnChainChanged(this::persistChainQuietly);
+        } else {
+            this.storage = null;
+            this.activeWallet = new Wallet(); // Mặc định sinh ví ban đầu cho Node
+        }
+    }
+
+    private void restoreChainFromStorage() {
+        List<Block> savedBlocks = this.storage.loadChain();
+        if (savedBlocks.size() <= 1) {
+            return;
+        }
+        boolean restored = this.blockchain.replaceChain(savedBlocks);
+        if (restored) {
+            log("[STORAGE] Đã khôi phục chuỗi khối từ đĩa: " + this.blockchain.getSize()
+                    + " blocks (" + this.storage.getChainPath() + ")");
+        } else {
+            log("[STORAGE] Cảnh báo: Bỏ qua dữ liệu chuỗi khối trên đĩa do không hợp lệ hoặc khác Genesis Hash.");
+        }
+    }
+
+    private void persistChainQuietly(List<Block> blocks) {
+        if (this.storage == null) {
+            return;
+        }
+        try {
+            this.storage.saveChain(blocks);
+        } catch (IOException e) {
+            System.err.println("[STORAGE] Không thể lưu chuỗi khối: " + e.getMessage());
+        }
+    }
+
+    private void persistWalletQuietly(Wallet wallet) {
+        if (this.storage == null || wallet == null) {
+            return;
+        }
+        try {
+            this.storage.saveWallet(wallet);
+        } catch (IOException e) {
+            System.err.println("[STORAGE] Không thể lưu ví: " + e.getMessage());
+        }
+    }
+
+    public Path getDataDir() {
+        return this.storage != null ? this.storage.getDataDir() : null;
     }
 
     public void addLogListener(Consumer<String> listener) {
@@ -124,6 +183,8 @@ public class BlockchainNode implements AutoCloseable {
             return;
         }
         log("[NODE] Đang tắt Blockchain Node [" + nodeId + "]");
+        persistWalletQuietly(this.activeWallet);
+        persistChainQuietly(this.blockchain.getChain());
         this.peerManager.close();
     }
 
@@ -185,11 +246,13 @@ public class BlockchainNode implements AutoCloseable {
 
     public Wallet createNewWallet() {
         this.activeWallet = new Wallet();
+        persistWalletQuietly(this.activeWallet);
         return this.activeWallet;
     }
 
     public void setActiveWallet(Wallet wallet) {
         this.activeWallet = Objects.requireNonNull(wallet, "Wallet cannot be null");
+        persistWalletQuietly(this.activeWallet);
     }
 
     public Wallet getActiveWallet() {
