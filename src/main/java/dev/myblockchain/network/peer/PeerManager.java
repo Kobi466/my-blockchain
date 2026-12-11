@@ -83,7 +83,7 @@ public class PeerManager implements AutoCloseable {
         this.requestedPort = requestedPort;
         this.blockchain = Objects.requireNonNull(blockchain, "blockchain cannot be null");
         this.mempool = Objects.requireNonNull(mempool, "mempool cannot be null");
-        this.persistencePath = Path.of("peers-" + nodeId + ".json");
+        this.persistencePath = null;
         this.dispatcher = new MessageDispatcher();
 
         HandShakeHandler handShakeHandler = new HandShakeHandler(nodeId, requestedPort, blockchain, this);
