@@ -1,5 +1,6 @@
 package dev.myblockchain.core;
 
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -84,18 +85,20 @@ public class Mempool {
 
     /**
      * Tính tổng số coin đang chờ xuất (outgoing) của một địa chỉ trong Mempool.
+     * Dùng BigInteger để chống tràn số long khi cộng dồn nhiều giao dịch giá trị lớn.
      */
     public synchronized long getPendingOutgoing(String address) {
         if (address == null || address.isEmpty()) {
             return 0L;
         }
-        long pending = 0L;
+        BigInteger pending = BigInteger.ZERO;
         for (Transaction tx : pool.values()) {
             if (address.equals(tx.getFrom())) {
-                pending += tx.getAmount();
+                pending = pending.add(BigInteger.valueOf(tx.getAmount()));
             }
         }
-        return pending;
+        BigInteger maxLong = BigInteger.valueOf(Long.MAX_VALUE);
+        return pending.compareTo(maxLong) >= 0 ? Long.MAX_VALUE : pending.longValueExact();
     }
 
     public synchronized void clear() {
