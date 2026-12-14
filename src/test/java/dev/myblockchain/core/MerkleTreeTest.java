@@ -33,7 +33,7 @@ class MerkleTreeTest {
         String root = MerkleTree.calculateMerkleRoot(List.of(tx));
         System.out.println("Merkle Root: " + root);
 
-        assertEquals(tx.getTxId(), root);
+        assertEquals(MerkleTree.hashLeaf(tx.getTxId()), root);
     }
 
     @Test
@@ -48,10 +48,13 @@ class MerkleTreeTest {
         System.out.println("Tx2 Hash: " + tx2.getTxId());
         System.out.println("Tx3 Hash: " + tx3.getTxId());
 
-        // Mô phỏng tính bằng tay để quan sát:
-        String h12 = HashUtil.sha256(tx1.getTxId() + tx2.getTxId());
-        String h33 = HashUtil.sha256(tx3.getTxId() + tx3.getTxId()); // Tx3 nhân đôi
-        String expectedRoot = HashUtil.sha256(h12 + h33);
+        // Mô phỏng tính bằng tay để quan sát (có domain separation 00:/01:):
+        String l1 = MerkleTree.hashLeaf(tx1.getTxId());
+        String l2 = MerkleTree.hashLeaf(tx2.getTxId());
+        String l3 = MerkleTree.hashLeaf(tx3.getTxId());
+        String h12 = MerkleTree.hashInternal(l1, l2);
+        String h33 = MerkleTree.hashInternal(l3, l3); // Tx3 nhân đôi
+        String expectedRoot = MerkleTree.hashInternal(h12, h33);
 
         System.out.println("Level 1 -> H(1+2): " + h12);
         System.out.println("Level 1 -> H(3+3): " + h33 + " (Tx3 duplicated)");
@@ -156,5 +159,11 @@ class MerkleTreeTest {
         System.out.println("Fake Proof for Tx ID " + tx1.getTxId() + ": " + fakeProof);
         assertFalse(MerkleTree.verifyProof(tx1.getTxId(), fakeProof, root));
         assertFalse(MerkleTree.verifyProof(tx1.getTxId(), proof, "fake_merkle_root"));
+
+        // H3: Không cho phép giả mạo merkleRoot làm txId với proof rỗng, hoặc proof chứa phần tử null
+        assertFalse(MerkleTree.verifyProof(root, java.util.Collections.emptyList(), root),
+                "merkleRoot không thể tự chứng minh mình là một giao dịch lá");
+        assertFalse(MerkleTree.verifyProof(tx1.getTxId(), java.util.Collections.singletonList(null), root),
+                "Proof chứa phần tử null phải trả về false thay vì NPE");
     }
 }
