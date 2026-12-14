@@ -3,6 +3,7 @@ package dev.myblockchain.core;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
@@ -42,13 +43,18 @@ class BlockchainTest {
     void testAddBlocks() {
         System.out.println("\n=== TEST: Add Blocks & Chain Link Validation ===");
         Blockchain blockchain = new Blockchain();
+        Wallet sender = new Wallet();
 
-        Transaction tx1 = createSignedTx("Bob", 10L);
-        Transaction tx2 = createSignedTx("Charlie", 5L);
-        blockchain.addBlock(List.of(tx1, tx2));
-        System.out.println("Added Block #1 with 2 txs -> Hash: " + blockchain.getLatestBlock().getHash());
+        Transaction coinbase1 = Transaction.createCoinbase(sender.getAddress(), Blockchain.MINING_REWARD);
+        Transaction tx1 = new Transaction(sender.getAddress(), "Bob", 10L, 1001L, sender.getPublicKeyHex());
+        tx1.sign(sender.getPrivateKey());
+        Transaction tx2 = new Transaction(sender.getAddress(), "Charlie", 5L, 1002L, sender.getPublicKeyHex());
+        tx2.sign(sender.getPrivateKey());
+        blockchain.addBlock(List.of(coinbase1, tx1, tx2));
+        System.out.println("Added Block #1 with coinbase + 2 txs -> Hash: " + blockchain.getLatestBlock().getHash());
 
-        Transaction tx3 = createSignedTx("David", 2L);
+        Transaction tx3 = new Transaction(sender.getAddress(), "David", 2L, 1003L, sender.getPublicKeyHex());
+        tx3.sign(sender.getPrivateKey());
         blockchain.addBlock(List.of(tx3));
         System.out.println("Added Block #2 with 1 tx  -> Hash: " + blockchain.getLatestBlock().getHash());
 
@@ -73,8 +79,14 @@ class BlockchainTest {
     void testTamperBlockTransactionsFailsValidation() throws Exception {
         System.out.println("\n=== TEST: Tamper Block Transactions Detection ===");
         Blockchain blockchain = new Blockchain();
-        blockchain.addBlock(List.of(createSignedTx("Bob", 10L)));
-        blockchain.addBlock(List.of(createSignedTx("David", 20L)));
+        Wallet sender = new Wallet();
+        Transaction coinbase = Transaction.createCoinbase(sender.getAddress(), Blockchain.MINING_REWARD);
+        Transaction tx1 = new Transaction(sender.getAddress(), "Bob", 10L, 2001L, sender.getPublicKeyHex());
+        tx1.sign(sender.getPrivateKey());
+        Transaction tx2 = new Transaction(sender.getAddress(), "David", 20L, 2002L, sender.getPublicKeyHex());
+        tx2.sign(sender.getPrivateKey());
+        blockchain.addBlock(List.of(coinbase, tx1));
+        blockchain.addBlock(List.of(tx2));
 
         System.out.println("Chuỗi ban đầu có 3 blocks. isChainValid: " + blockchain.isChainValid());
         assertTrue(blockchain.isChainValid(), "Chuỗi ban đầu phải hoàn toàn hợp lệ");
@@ -296,43 +308,33 @@ class BlockchainTest {
     void testDifficultyAdjustmentDecreasesWhenTooSlow() throws Exception {
         Blockchain blockchain = new Blockchain(3);
 
-        // Lấy Genesis Block (block mốc đầu chu kỳ)
-        Block genesis = blockchain.getChain().get(0);
-
-        // Cấy ngược thời gian của Genesis Block lùi về quá khứ 20 giây trước (20.000 ms)
+        // Đào block #1 trước rồi lùi timestamp của block #1 về 60 giây trước
+        blockchain.addBlock(List.of(createSignedTx("Bob", 10L)));
+        Block block1 = blockchain.getChain().get(1);
         long simulatedPastTime = System.currentTimeMillis() - 60000L;
-        Block backdatedGenesis = new Block(
-                0,
+        Block backdatedBlock1 = new Block(
+                1,
                 simulatedPastTime,
-                genesis.getPreviousHash(),
-                genesis.getTransactions(),
-                genesis.getNonce(),
-                genesis.getDifficulty()
+                block1.getPreviousHash(),
+                block1.getTransactions(),
+                block1.getNonce(),
+                block1.getDifficulty()
         );
 
-        // Dùng reflection thay Genesis Block gốc bằng Genesis Block lùi thời gian
         java.lang.reflect.Field chainField = Blockchain.class.getDeclaredField("chain");
         chainField.setAccessible(true);
         @SuppressWarnings("unchecked")
         List<Block> internalChain = (List<Block>) chainField.get(blockchain);
-        internalChain.set(0, backdatedGenesis);
+        internalChain.set(1, backdatedBlock1);
 
-        // Đào tiếp 4 block bình thường (index 1..4) với timestamp hiện tại
-        for (int i = 1; i <= 4; i++) {
+        // Đào tiếp 3 block bình thường (index 2..4) với timestamp hiện tại
+        for (int i = 2; i <= 4; i++) {
             blockchain.addBlock(List.of(createSignedTx("Bob", 10L)));
         }
 
-        // Lúc này: actualTime = latestBlock.timestamp - backdatedGenesis.timestamp ≈ 20.000 ms
-        // 20.000 ms > expectedTime * 2 (10.000 ms) -> Thuật toán nhận diện là đào quá chậm!
-        
-        System.out.println("DAA calculated difficulty for slow chain: " + blockchain.getNextDifficulty());
-        System.out.println("Current difficulty: " + blockchain.getDifficulty());
-        System.out.println("Is chain valid? " + blockchain.isChainValid());
-        System.out.println("Final Chain Size: " + blockchain.getSize());
-        System.out.println("Get Chain: " + blockchain.getChain());
-
+        // Lúc này: actualTime = block4.timestamp - backdatedBlock1.timestamp ≈ 60.000 ms > expectedTime * 2
         assertEquals(5, blockchain.getSize());
-        assertEquals(2, blockchain.getNextDifficulty(), "Đào quá chậm phải hạ độ khó từ 2 xuống 1");
+        assertEquals(2, blockchain.getNextDifficulty(), "Đào quá chậm phải hạ độ khó từ 3 xuống 2");
     }
 
     @Test
@@ -458,10 +460,13 @@ class BlockchainTest {
     @DisplayName("Chống Replay Attack: Giao dịch đã có trên chuỗi không được phép phát lại ở block sau")
     void testReplayTransactionAcrossBlocksFailsValidation() {
         Blockchain blockchain = new Blockchain(2);
-        Transaction tx = createSignedTx("Bob", 10L);
+        Wallet sender = new Wallet();
+        Transaction coinbase = Transaction.createCoinbase(sender.getAddress(), Blockchain.MINING_REWARD);
+        Transaction tx = new Transaction(sender.getAddress(), "Bob", 10L, 3001L, sender.getPublicKeyHex());
+        tx.sign(sender.getPrivateKey());
 
-        // Block 1 chứa tx
-        blockchain.addBlock(List.of(tx));
+        // Block 1 chứa coinbase + tx
+        blockchain.addBlock(List.of(coinbase, tx));
         assertTrue(blockchain.isChainValid());
         assertTrue(blockchain.isTransactionOnChain(tx.getTxId()));
 
@@ -543,6 +548,118 @@ class BlockchainTest {
         assertEquals(20L, blockchain.getBalance(alice.getAddress()), "Alice còn lại 50 - 30 = 20 coin");
         assertEquals(30L, blockchain.getBalance("Bob"), "Bob nhận được 30 coin");
         assertEquals(0L, blockchain.getBalance("Charlie"), "Charlie không nhận được coin do tx2 bị drop");
-        assertEquals(0, mempool.size(), "Mempool đã dọn sạch batch");
+        assertEquals(1, mempool.size(), "Mempool chỉ xóa validBatch, giữ lại tx2 chưa đủ điều kiện đào");
+        assertTrue(mempool.contains(tx2.getTxId()));
+    }
+
+    @Test
+    @DisplayName("C1: addMinedBlock và isValidChain từ chối block chứa giao dịch chi tiêu vượt số dư")
+    void testAddMinedBlockAndIsValidChainRejectInsolventTx() {
+        Blockchain blockchain = new Blockchain(1);
+        Wallet zeroBalanceAttacker = new Wallet();
+        Transaction inflationTx = new Transaction(
+                zeroBalanceAttacker.getAddress(),
+                "Accomplice",
+                1_000_000L,
+                System.currentTimeMillis(),
+                zeroBalanceAttacker.getPublicKeyHex()
+        );
+        inflationTx.sign(zeroBalanceAttacker.getPrivateKey());
+
+        Block latest = blockchain.getLatestBlock();
+        Block forgedBlock = new Block(
+                latest.getIndex() + 1,
+                System.currentTimeMillis(),
+                latest.getHash(),
+                List.of(Transaction.createCoinbase(zeroBalanceAttacker.getAddress(), Blockchain.MINING_REWARD), inflationTx),
+                0L,
+                blockchain.getNextDifficulty()
+        );
+        forgedBlock.mineBlock();
+
+        assertFalse(blockchain.addMinedBlock(forgedBlock),
+                "addMinedBlock phải từ chối block chi tiêu tiền không tồn tại");
+        assertEquals(1, blockchain.getSize());
+
+        List<Block> forgedChain = new ArrayList<>(blockchain.getChain());
+        forgedChain.add(forgedBlock);
+        assertFalse(blockchain.isValidChain(forgedChain),
+                "isValidChain phải từ chối chuỗi có giao dịch làm âm số dư");
+    }
+
+    @Test
+    @DisplayName("C2: Từ chối block có timestamp quá xa trong tương lai hoặc timestamp âm")
+    void testFutureAndNegativeTimestampRejected() {
+        Blockchain blockchain = new Blockchain(1);
+        Block latest = blockchain.getLatestBlock();
+
+        Block futureBlock = new Block(
+                latest.getIndex() + 1,
+                System.currentTimeMillis() + Blockchain.MAX_FUTURE_DRIFT_MS + 60_000L,
+                latest.getHash(),
+                List.of(Transaction.createCoinbase("Miner", Blockchain.MINING_REWARD)),
+                0L,
+                blockchain.getNextDifficulty()
+        );
+        futureBlock.mineBlock();
+
+        assertFalse(blockchain.addMinedBlock(futureBlock),
+                "addMinedBlock phải từ chối block có timestamp vượt quá giới hạn tương lai");
+
+        List<Block> futureChain = new ArrayList<>(blockchain.getChain());
+        futureChain.add(futureBlock);
+        assertFalse(blockchain.isValidChain(futureChain),
+                "isValidChain phải từ chối chuỗi có block timestamp tương lai");
+    }
+
+    @Test
+    @DisplayName("C3: Mempool.getPendingOutgoing không bị tràn số long thành số âm")
+    void testMempoolPendingOutgoingOverflowProtection() {
+        Mempool mempool = new Mempool();
+        Wallet sender = new Wallet();
+        Transaction tx1 = new Transaction(sender.getAddress(), "Bob", Long.MAX_VALUE, 1000L, sender.getPublicKeyHex());
+        tx1.sign(sender.getPrivateKey());
+        Transaction tx2 = new Transaction(sender.getAddress(), "Charlie", 2L, 1001L, sender.getPublicKeyHex());
+        tx2.sign(sender.getPrivateKey());
+
+        assertTrue(mempool.addTransaction(tx1));
+        assertTrue(mempool.addTransaction(tx2));
+
+        long pending = mempool.getPendingOutgoing(sender.getAddress());
+        assertEquals(Long.MAX_VALUE, pending, "Tổng pending vượt Long.MAX_VALUE phải giữ ở Long.MAX_VALUE, không tràn thành âm");
+    }
+
+    @Test
+    @DisplayName("H2: minePendingTransactions bỏ qua giao dịch đã xác nhận trên chuỗi và không tự làm hỏng chain")
+    void testMinePendingTransactionsSkipsAlreadyConfirmedTx() {
+        Blockchain blockchain = new Blockchain(1);
+        Mempool mempool = new Mempool();
+        Wallet alice = new Wallet();
+
+        blockchain.minePendingTransactions(alice.getAddress(), mempool, 10);
+        Transaction tx = new Transaction(alice.getAddress(), "Bob", 10L, System.currentTimeMillis(), alice.getPublicKeyHex());
+        tx.sign(alice.getPrivateKey());
+
+        assertTrue(mempool.addTransaction(tx));
+        blockchain.minePendingTransactions(alice.getAddress(), mempool, 10);
+        assertTrue(blockchain.isTransactionOnChain(tx.getTxId()));
+
+        // Cố tình đẩy lại tx đã confirm vào mempool rồi đào block tiếp
+        assertTrue(mempool.addTransaction(tx));
+        Block block3 = blockchain.minePendingTransactions(alice.getAddress(), mempool, 10);
+        assertEquals(1, block3.getTransactions().size(), "Block mới chỉ được chứa Coinbase, phải bỏ qua tx đã confirm");
+        assertEquals(0, mempool.size(), "Tx đã confirm phải được dọn khỏi mempool");
+        assertTrue(blockchain.isChainValid(), "Chuỗi vẫn phải hợp lệ");
+    }
+
+    @Test
+    @DisplayName("H4: isValidChain và replaceChain trả về false thay vì NPE khi gặp block null hoặc genesis có tx")
+    void testIsValidChainHandlesNullBlocksAndInvalidGenesis() {
+        Blockchain blockchain = new Blockchain(1);
+        List<Block> chainWithNull = new ArrayList<>(blockchain.getChain());
+        chainWithNull.add(null);
+
+        assertFalse(blockchain.isValidChain(chainWithNull));
+        assertFalse(blockchain.replaceChain(chainWithNull));
     }
 }
