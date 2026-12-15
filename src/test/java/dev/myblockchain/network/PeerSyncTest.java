@@ -152,4 +152,57 @@ class PeerSyncTest {
             System.out.println("[SUCCESS] Đã đồng bộ chuỗi và tự động dọn dẹp Mempool của Node 2!\n");
         }
     }
+
+    @Test
+    @DisplayName("Sync 3: Fork Reorg tự động chuyển nhánh yếu sang nhánh mạnh hơn và hoàn trả giao dịch nhánh phụ vào Mempool")
+    void testForkReorgSyncsHeavierChainAndRestoresOrphanedTx() throws IOException, InterruptedException {
+        long sharedGenesisTime = System.currentTimeMillis();
+        Blockchain chainStrong = new Blockchain(2, sharedGenesisTime);
+        Blockchain chainWeak = new Blockchain(2, sharedGenesisTime);
+
+        Mempool mempoolStrong = new Mempool();
+        Mempool mempoolWeak = new Mempool();
+
+        Wallet sender = new Wallet();
+        // Block #1 chung nhau: cấp 50 coin cho sender
+        Block sharedBlock1 = chainStrong.minePendingTransactions(sender.getAddress(), mempoolStrong, 10);
+        assertTrue(chainWeak.addMinedBlock(sharedBlock1));
+
+        // Nhánh yếu (Node 2) đào Block #2 riêng chứa orphanedTx (chuyển 15 coin cho Bob)
+        Transaction orphanedTx = new Transaction(sender.getAddress(), "Bob", 15L, sender.getPublicKeyHex());
+        orphanedTx.sign(sender.getPrivateKey());
+        assertTrue(mempoolWeak.addTransaction(orphanedTx));
+        chainWeak.minePendingTransactions("miner-weak", mempoolWeak, 10);
+        assertEquals(3, chainWeak.getSize());
+        assertEquals(0, mempoolWeak.size());
+
+        // Nhánh mạnh (Node 1) đào thêm 2 block (#2 và #3) -> height 4 > height 3 (Chainwork cao hơn)
+        chainStrong.minePendingTransactions("miner-strong", mempoolStrong, 10);
+        chainStrong.minePendingTransactions("miner-strong", mempoolStrong, 10);
+        assertEquals(4, chainStrong.getSize());
+
+        try (PeerManager nodeStrong = new PeerManager("node-strong", 0, chainStrong, mempoolStrong);
+             PeerManager nodeWeak = new PeerManager("node-weak", 0, chainWeak, mempoolWeak)) {
+
+            nodeStrong.start();
+            nodeWeak.start();
+
+            nodeWeak.connectTo("localhost", nodeStrong.getActualPort());
+
+            long deadline = System.currentTimeMillis() + 3000;
+            while (System.currentTimeMillis() < deadline) {
+                if (chainWeak.getSize() == 4
+                        && chainStrong.getLatestBlock().getHash().equals(chainWeak.getLatestBlock().getHash())) {
+                    break;
+                }
+                Thread.sleep(20);
+            }
+
+            assertEquals(4, chainWeak.getSize(), "Node nhánh yếu phải Reorg lên height 4 của nhánh mạnh");
+            assertEquals(chainStrong.getLatestBlock().getHash(), chainWeak.getLatestBlock().getHash(),
+                    "Hash đỉnh chuỗi của Node nhánh yếu phải khớp với nhánh mạnh");
+            assertTrue(mempoolWeak.contains(orphanedTx.getTxId()),
+                    "Giao dịch bị bỏ từ nhánh phụ phải được hoàn trả lại vào Mempool để chờ đào lại");
+        }
+    }
 }
