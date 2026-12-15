@@ -66,18 +66,17 @@ public class HandShakeHandler implements MessageHandler {
                 peerManager.addKnownPeer(hostToRemember, payload.listenPort());
             }
 
-            if (peerManager.getActivePeers().size() >= PeerManager.MAX_ACTIVE_PEERS) {
-                System.out.println("Rejecting incoming connection from " + payload.nodeId() + ": max active peers reached.");
-                sendAck(peer, message.getRequestId(), HandshakeAckPayload.STATUS_REJECTED, "Max active peers reached");
+            if (!peerManager.registerActivePeer(payload.nodeId(), peer)) {
+                System.out.println("Rejecting incoming connection from " + payload.nodeId() + ": duplicate nodeId or max active peers reached.");
+                sendAck(peer, message.getRequestId(), HandshakeAckPayload.STATUS_REJECTED, "Duplicate nodeId or max active peers reached");
                 peer.close();
                 return;
             }
 
             peer.setRemotePeerInfo(payload);
             peer.setState(ConnectionState.ACTIVE);
-            peerManager.registerActivePeer(payload.nodeId(), peer);
             sendAck(peer, message.getRequestId(), HandshakeAckPayload.STATUS_SUCCESS, "Handshake successful");
-            this.requestBlocksIfNeeded(peer, payload.chainHeight());
+            this.requestBlocksIfNeeded(peer, payload.chainHeight(), payload.latestBlockHash());
             this.peerManager.requestPeers(peer);
             System.out.println("Handshake completed with peer: " + payload.nodeId() + " (Height: " + payload.chainHeight() + ")");
         } catch (Exception e) {
@@ -95,6 +94,16 @@ public class HandShakeHandler implements MessageHandler {
         try {
             HandshakeAckPayload payloadAck = MessageSerializer.deserializePayload(message.getPayload(), HandshakeAckPayload.class);
             if (payloadAck.isSuccess()){
+                if (payloadAck.nodeId().equals(localNodeId)) {
+                    System.err.println("Received HANDSHAKE_ACK from self, closing connection.");
+                    peer.close();
+                    return;
+                }
+                if (!peerManager.registerActivePeer(payloadAck.nodeId(), peer)) {
+                    System.out.println("Closing outbound connection to " + payloadAck.nodeId() + ": duplicate nodeId or max active peers reached.");
+                    peer.close();
+                    return;
+                }
                 peer.setState(ConnectionState.ACTIVE);
                 int remoteListenPort = peer.getRemotePeerInfo() != null ? peer.getRemotePeerInfo().listenPort() : 0;
                 if (remoteListenPort > 0) {
@@ -107,8 +116,7 @@ public class HandShakeHandler implements MessageHandler {
                     payloadAck.latestBlockHash()
                 );
                 peer.setRemotePeerInfo(peerInfo);
-                peerManager.registerActivePeer(payloadAck.nodeId(), peer);
-                this.requestBlocksIfNeeded(peer, payloadAck.chainHeight());
+                this.requestBlocksIfNeeded(peer, payloadAck.chainHeight(), payloadAck.latestBlockHash());
                 this.peerManager.requestPeers(peer);
                 System.out.println("Received HANDSHAKE_ACK SUCCESS from " + payloadAck.nodeId());
             } else {
@@ -139,17 +147,26 @@ public class HandShakeHandler implements MessageHandler {
         peer.send(ackMessage);
     }
 
-    private void requestBlocksIfNeeded(PeerConnection peer, int remoteHeight) {
-        if (remoteHeight > blockchain.getSize()) {
-            try {
-                GetBlocksPayload reqPayload = new GetBlocksPayload(blockchain.getSize(), 100);
-                String payloadJson = MessageSerializer.serializePayload(reqPayload);
-                Message reqMsg = new Message(MessageType.GET_BLOCKS, Message.generateRequestId(), payloadJson);
-                peer.send(reqMsg);
-                System.out.println("Node is behind (" + blockchain.getSize() + " < " + remoteHeight + "). Requested blocks from peer: " + peer.getRemoteAddress());
-            } catch (IOException e) {
-                System.err.println("Failed to send GET_BLOCKS: " + e.getMessage());
-            }
+    private void requestBlocksIfNeeded(PeerConnection peer, int remoteHeight, String remoteLatestHash) {
+        int localSize = this.blockchain.getSize();
+        String localLatestHash = this.blockchain.getLatestBlock().getHash();
+        boolean behind = remoteHeight > localSize;
+        boolean sameHeightDifferentTip = remoteHeight == localSize
+                && remoteLatestHash != null
+                && !remoteLatestHash.equals(localLatestHash);
+        if (!behind && !sameHeightDifferentTip) {
+            return;
+        }
+        int fromIndex = behind ? localSize : 0;
+        try {
+            GetBlocksPayload reqPayload = new GetBlocksPayload(fromIndex, 100);
+            String payloadJson = MessageSerializer.serializePayload(reqPayload);
+            Message reqMsg = new Message(MessageType.GET_BLOCKS, Message.generateRequestId(), payloadJson);
+            peer.send(reqMsg);
+            System.out.println("Syncing blocks from " + peer.getRemoteAddress()
+                    + " (local=" + localSize + ", remote=" + remoteHeight + ", fromIndex=" + fromIndex + ")");
+        } catch (IOException e) {
+            System.err.println("Failed to send GET_BLOCKS: " + e.getMessage());
         }
     }
 }

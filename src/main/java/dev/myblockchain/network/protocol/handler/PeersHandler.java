@@ -37,8 +37,7 @@ public class PeersHandler implements MessageHandler{
                 if (info.port() <= 0 || info.port() > 65535) continue;
                 if (info.host() == null || info.host().isBlank()) continue;
                 if (info.nodeId().equals(peerManager.getNodeId())) continue;
-                if (("localhost".equalsIgnoreCase(info.host()) || "127.0.0.1".equals(info.host()))
-                        && info.port() == peerManager.getActualPort()) {
+                if (peerManager.isSelfAddress(info.host(), info.port())) {
                     continue;
                 }
                 peerManager.addKnownPeer(info.host(), info.port());

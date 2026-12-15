@@ -267,8 +267,17 @@ public class PeerManager implements AutoCloseable {
         }
     }
 
-    public void registerActivePeer(String peerNodeId, PeerConnection peer) {
-        activePeers.put(peerNodeId, peer);
+    public boolean registerActivePeer(String peerNodeId, PeerConnection peer) {
+        if (peerNodeId == null || peer == null) {
+            return false;
+        }
+        synchronized (activePeers) {
+            if (activePeers.containsKey(peerNodeId) || activePeers.size() >= MAX_ACTIVE_PEERS) {
+                return false;
+            }
+            activePeers.put(peerNodeId, peer);
+            return true;
+        }
     }
 
     public void removePeer(PeerConnection peer) {
