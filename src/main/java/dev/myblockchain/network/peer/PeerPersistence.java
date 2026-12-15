@@ -14,9 +14,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 
-/**
- * Tiện ích đọc và ghi danh bạ P2P Peers bền vững vào tệp peers.json.
- */
+
 public class PeerPersistence {
 
     private static final ObjectMapper MAPPER = new ObjectMapper()

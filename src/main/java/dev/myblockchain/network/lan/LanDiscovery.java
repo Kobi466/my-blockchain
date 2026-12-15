@@ -23,7 +23,7 @@ import java.util.function.BooleanSupplier;
 
 /**
  * Tự động tìm kiếm các Node ngang hàng trong cùng mạng LAN bằng UDP Multicast
- * (không cần cấu hình IP thủ công hay Seed Node).
+ * 
  *
  * Định dạng gói tin beacon (UTF-8, tối đa 256 bytes):
  *   MYBC_LAN_V1|<nodeId>|<tcpPort>|<genesisHashPrefix>
