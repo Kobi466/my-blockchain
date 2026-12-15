@@ -29,12 +29,13 @@ public class GetBlocksHandler implements MessageHandler{
 
         try {
             GetBlocksPayload payload = MessageSerializer.deserializePayload(message.getPayload(), GetBlocksPayload.class);
-            List<Block> blocks = this.blockchain.getBlocksFrom(payload.fromIndex(), payload.maxCount());
+            int safeMaxCount = Math.min(payload.maxCount(), GetBlocksPayload.DEFAULT_MAX_COUNT);
+            List<Block> blocks = this.blockchain.getBlocksFrom(payload.fromIndex(), safeMaxCount);
             BlocksPayload blocksPayload = BlocksPayload.fromBlocks(blocks);
             String payloadMessage = MessageSerializer.serializePayload(blocksPayload);
             Message replyMessage = new Message(MessageType.BLOCKS, message.getRequestId(), payloadMessage);
             peer.send(replyMessage);
-        } catch (IOException e) {
+        } catch (IOException | IllegalArgumentException e) {
             System.err.println("Failed to handle GET_BLOCKS from " + peer.getRemoteAddress() + ": " + e.getMessage());
         }
     }
