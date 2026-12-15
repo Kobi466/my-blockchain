@@ -30,24 +30,30 @@ public class TransactionHandler implements MessageHandler{
         try {
             TransactionPayload payload = MessageSerializer.deserializePayload(message.getPayload(), TransactionPayload.class);
             var transaction = payload.toTransaction();
-            if (this.mempool.contains(transaction.getTxId()) || this.peerManager.getBlockchain().isTransactionOnChain(transaction.getTxId())) {
-                return;
-            }
             if (transaction.isCoinbase()) {
                 System.err.println("[P2P] Từ chối Tx Coinbase gửi qua TRANSACTION message: " + transaction.getTxId());
                 return;
             }
-            long onChain = this.peerManager.getBlockchain().getBalance(transaction.getFrom());
-            long pending = this.mempool.getPendingOutgoing(transaction.getFrom());
-            long available = onChain - pending;
-            if (available < transaction.getAmount()) {
-                System.err.println("[P2P Solvency Filter] Từ chối Tx " + transaction.getTxId()
-                        + ": Người gửi không đủ số dư khả dụng (onChain=" + onChain
-                        + ", pending=" + pending + ", available=" + available
-                        + ", amount=" + transaction.getAmount() + ")");
+            if (!transaction.isSignatureValid()) {
                 return;
             }
-            boolean added = this.mempool.addTransaction(transaction);
+            boolean added;
+            synchronized (this.mempool) {
+                if (this.mempool.contains(transaction.getTxId()) || this.peerManager.getBlockchain().isTransactionOnChain(transaction.getTxId())) {
+                    return;
+                }
+                long onChain = this.peerManager.getBlockchain().getBalance(transaction.getFrom());
+                long pending = this.mempool.getPendingOutgoing(transaction.getFrom());
+                long available = onChain - pending;
+                if (available < transaction.getAmount()) {
+                    System.err.println("[P2P Solvency Filter] Từ chối Tx " + transaction.getTxId()
+                            + ": Người gửi không đủ số dư khả dụng (onChain=" + onChain
+                            + ", pending=" + pending + ", available=" + available
+                            + ", amount=" + transaction.getAmount() + ")");
+                    return;
+                }
+                added = this.mempool.addTransaction(transaction);
+            }
             if (added) {
                 this.peerManager.broadcast(message, peer);
             }
